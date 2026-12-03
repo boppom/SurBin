@@ -1,0 +1,441 @@
+interface CandlePoint {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+interface OptionChainStrikeQuote {
+  ceLtp: number | null;
+  peLtp: number | null;
+  ceSymbol: string | null;
+  peSymbol: string | null;
+}
+
+interface GrowwOptionNode {
+  strikePrice?: number;
+  growwContractId?: string;
+  ltp?: number;
+}
+
+interface GrowwChainPayload {
+  optionChain?: {
+    expiryDetailsDto?: {
+      expiryDates?: string[];
+      currentExpiry?: string;
+      expiryLotSize?: number;
+    };
+    optionChains?: Array<{
+      strikePrice?: number;
+      callOption?: GrowwOptionNode;
+      putOption?: GrowwOptionNode;
+    }>;
+  };
+}
+
+interface VercelRequestLike {
+  method?: string;
+  query?: Record<string, string | string[] | undefined>;
+}
+
+interface VercelResponseLike {
+  setHeader: (name: string, value: string) => void;
+  status: (statusCode: number) => {
+    json: (body: unknown) => void;
+  };
+}
+
+function getQueryParam(
+  query: Record<string, string | string[] | undefined> | undefined,
+  key: string
+): string | undefined {
+  const val = query?.[key];
+  return Array.isArray(val) ? val[0] : val;
+}
+
+function formatIstLabel(epochSec: number): string {
+  const dt = new Date(epochSec * 1000);
+  const istParts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(dt);
+
+  const get = (type: string) => istParts.find((p) => p.type === type)?.value ?? '';
+  const todayParts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+  }).formatToParts(new Date());
+  const todayDay = todayParts.find((p) => p.type === 'day')?.value;
+  const todayMonth = todayParts.find((p) => p.type === 'month')?.value;
+
+  const day = get('day');
+  const month = get('month');
+  const prefix = day === todayDay && month === todayMonth ? 'Today' : `${day} ${month}`;
+  return `${prefix} ${get('hour')}:${get('minute')}`;
+}
+
+async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
+  const indexUrl =
+    'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=15m&range=5d';
+  const volProxyUrl =
+    'https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=15m&range=5d';
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+  };
+
+  const [idxResult, volResult] = await Promise.allSettled([
+    fetch(indexUrl, { headers, signal: AbortSignal.timeout(8000) }),
+    fetch(volProxyUrl, { headers, signal: AbortSignal.timeout(6000) }),
+  ]);
+
+  if (idxResult.status !== 'fulfilled' || !idxResult.value.ok) {
+    const status = idxResult.status === 'fulfilled' ? idxResult.value.status : 'timeout';
+    throw new Error(`Yahoo Finance returned ${status}`);
+  }
+
+  type YahooChartJson = {
+    chart?: {
+      result?: Array<{
+        timestamp?: number[];
+        indicators?: {
+          quote?: Array<{
+            open?: Array<number | null>;
+            high?: Array<number | null>;
+            low?: Array<number | null>;
+            close?: Array<number | null>;
+            volume?: Array<number | null>;
+          }>;
+        };
+      }>;
+    };
+  };
+
+  const volumeByLabel = new Map<string, number>();
+  const volumeByBucket = new Map<number, number>();
+  let latestVolBucket = 0;
+  let latestVolValue = 0;
+
+  if (volResult.status === 'fulfilled' && volResult.value.ok) {
+    try {
+      const volJson = (await volResult.value.json()) as YahooChartJson;
+      const vRes = volJson.chart?.result?.[0];
+      const vTs = vRes?.timestamp ?? [];
+      const vQuote = vRes?.indicators?.quote?.[0]?.volume ?? [];
+      for (let i = 0; i < vTs.length; i++) {
+        const vol = vQuote[i];
+        if (typeof vol === 'number' && vol > 0) {
+          const rounded = Math.round(vol);
+          const bucket = Math.floor(vTs[i] / 900) * 900;
+          volumeByLabel.set(formatIstLabel(vTs[i]), rounded);
+          volumeByBucket.set(bucket, rounded);
+          if (bucket >= latestVolBucket) {
+            latestVolBucket = bucket;
+            latestVolValue = rounded;
+          }
+        }
+      }
+    } catch {
+      // Optional volume proxy
+    }
+  }
+
+  const data = (await idxResult.value.json()) as YahooChartJson;
+  const result = data.chart?.result?.[0];
+  const timestamps = result?.timestamp ?? [];
+  const quote = result?.indicators?.quote?.[0];
+  if (!quote || timestamps.length === 0) {
+    throw new Error('No NIFTY 15m candles in feed');
+  }
+
+  const out: CandlePoint[] = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const o = quote.open?.[i];
+    const h = quote.high?.[i];
+    const l = quote.low?.[i];
+    const c = quote.close?.[i];
+    const rawV = quote.volume?.[i] ?? 0;
+    if (o == null || h == null || l == null || c == null) continue;
+    const ts = timestamps[i];
+    const label = formatIstLabel(ts);
+    const bucket = Math.floor(ts / 900) * 900;
+    let mappedVol =
+      rawV > 0
+        ? Math.round(rawV)
+        : volumeByBucket.get(bucket) ?? volumeByLabel.get(label) ?? 0;
+
+    if (
+      mappedVol === 0 &&
+      i === timestamps.length - 1 &&
+      latestVolValue > 0 &&
+      Math.abs(bucket - latestVolBucket) <= 900
+    ) {
+      mappedVol = latestVolValue;
+    }
+
+    out.push({
+      time: label,
+      open: Number(o.toFixed(2)),
+      high: Number(h.toFixed(2)),
+      low: Number(l.toFixed(2)),
+      close: Number(c.toFixed(2)),
+      volume: mappedVol,
+    });
+  }
+  return out;
+}
+
+async function fetchLiveOptionChain(
+  strike: number,
+  optionType: 'CE' | 'PE',
+  expiryIndex = 0
+): Promise<{
+  ltp: number | null;
+  source: string;
+  weeklyExpiry: string | null;
+  expiryDates: string[];
+  contractSymbol: string | null;
+  optionChain: Record<number, OptionChainStrikeQuote>;
+  optionCandles: Array<{ time: string; close: number }>;
+}> {
+  try {
+    const baseUrl =
+      'https://groww.in/v1/api/option_chain_service/v1/option_chain/derivatives/nifty';
+    const r0 = await fetch(baseUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (r0.ok) {
+      let payload = (await r0.json()) as GrowwChainPayload;
+      const expiryDates = payload.optionChain?.expiryDetailsDto?.expiryDates ?? [];
+      const targetExpiry = expiryDates[expiryIndex] ?? expiryDates[0] ?? null;
+
+      if (
+        expiryIndex > 0 &&
+        targetExpiry &&
+        targetExpiry !== payload.optionChain?.expiryDetailsDto?.currentExpiry
+      ) {
+        const rExp = await fetch(`${baseUrl}?expiry=${encodeURIComponent(targetExpiry)}`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (rExp.ok) {
+          payload = (await rExp.json()) as GrowwChainPayload;
+        }
+      }
+
+      const chains = payload.optionChain?.optionChains ?? [];
+      const optionChain: Record<number, OptionChainStrikeQuote> = {};
+      for (const row of chains) {
+        const rawStrike = row.strikePrice ?? 0;
+        const cleanStrike = rawStrike > 100000 ? Math.round(rawStrike / 100) : rawStrike;
+        if (Math.abs(cleanStrike - strike) <= 750) {
+          optionChain[cleanStrike] = {
+            ceLtp:
+              typeof row.callOption?.ltp === 'number'
+                ? Number(row.callOption.ltp.toFixed(2))
+                : null,
+            peLtp:
+              typeof row.putOption?.ltp === 'number'
+                ? Number(row.putOption.ltp.toFixed(2))
+                : null,
+            ceSymbol: row.callOption?.growwContractId
+              ? `NSE:${row.callOption.growwContractId}`
+              : null,
+            peSymbol: row.putOption?.growwContractId
+              ? `NSE:${row.putOption.growwContractId}`
+              : null,
+          };
+        }
+      }
+
+      const matched = optionChain[strike];
+      const ltp = optionType === 'CE' ? matched?.ceLtp ?? null : matched?.peLtp ?? null;
+      const contractSymbol =
+        optionType === 'CE' ? matched?.ceSymbol ?? null : matched?.peSymbol ?? null;
+
+      let optionCandles: Array<{ time: string; close: number }> = [];
+      if (contractSymbol) {
+        const contractId = contractSymbol.replace(/^NSE:/, '');
+        try {
+          const chartUrl = `https://groww.in/v1/api/stocks_fo_data/v1/charting_service/chart/exchange/NSE/segment/FNO/${encodeURIComponent(
+            contractId
+          )}/daily?intervalInMinutes=15&minimal=true`;
+          const rc = await fetch(chartUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (rc.ok) {
+            const cj = (await rc.json()) as { candles?: Array<[number, number]> };
+            optionCandles = (cj.candles ?? []).map(([ts, price]) => ({
+              time: formatIstLabel(ts),
+              close: Number(Number(price).toFixed(2)),
+            }));
+          }
+        } catch {
+          // Optional option chart feed fallback
+        }
+      }
+
+      return {
+        ltp,
+        source: ltp !== null ? 'live_option_chain' : 'strike_not_found',
+        weeklyExpiry: payload.optionChain?.expiryDetailsDto?.currentExpiry ?? targetExpiry,
+        expiryDates: expiryDates.slice(0, 4),
+        contractSymbol,
+        optionChain,
+        optionCandles,
+      };
+    }
+  } catch {
+    // Fallback to direct NSE check below
+  }
+
+  try {
+    const homeResp = await fetch('https://www.nseindia.com/option-chain', {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    const setCookie = homeResp.headers.get('set-cookie') ?? '';
+    const cookieHeader = setCookie
+      .split(',')
+      .map((c) => c.split(';')[0].trim())
+      .filter(Boolean)
+      .join('; ');
+
+    const ocResp = await fetch(
+      'https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY',
+      {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+          Referer: 'https://www.nseindia.com/option-chain',
+          Cookie: cookieHeader,
+        },
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (!ocResp.ok) {
+      return {
+        ltp: null,
+        source: 'nse_blocked',
+        weeklyExpiry: null,
+        expiryDates: [],
+        contractSymbol: null,
+        optionChain: {},
+        optionCandles: [],
+      };
+    }
+    const ocJson = (await ocResp.json()) as {
+      records?: {
+        expiryDates?: string[];
+        data?: Array<{
+          strikePrice?: number;
+          expiryDate?: string;
+          CE?: { lastPrice?: number };
+          PE?: { lastPrice?: number };
+        }>;
+      };
+    };
+    const expiryDates = ocJson.records?.expiryDates ?? [];
+    const targetExpiry = expiryDates[expiryIndex] ?? expiryDates[0] ?? null;
+    const row = ocJson.records?.data?.find(
+      (r) => r.strikePrice === strike && (!targetExpiry || r.expiryDate === targetExpiry)
+    );
+    const ltp = optionType === 'CE' ? row?.CE?.lastPrice : row?.PE?.lastPrice;
+    return {
+      ltp: typeof ltp === 'number' && ltp > 0 ? Number(ltp.toFixed(2)) : null,
+      source: typeof ltp === 'number' && ltp > 0 ? 'nse_option_chain' : 'strike_not_found',
+      weeklyExpiry: targetExpiry,
+      expiryDates: expiryDates.slice(0, 4),
+      contractSymbol: null,
+      optionChain: {},
+      optionCandles: [],
+    };
+  } catch {
+    return {
+      ltp: null,
+      source: 'nse_unavailable',
+      weeklyExpiry: null,
+      expiryDates: [],
+      contractSymbol: null,
+      optionChain: {},
+      optionCandles: [],
+    };
+  }
+}
+
+export default async function handler(
+  req: VercelRequestLike,
+  res: VercelResponseLike
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+
+  if (req.method && req.method !== 'GET') {
+    res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return;
+  }
+
+  const rawStrike = Number(getQueryParam(req.query, 'strike'));
+  const requestedStrike =
+    Number.isFinite(rawStrike) && rawStrike >= 1000 && rawStrike <= 100000
+      ? Math.round(rawStrike)
+      : 0;
+  const requestedType = getQueryParam(req.query, 'type') === 'PE' ? 'PE' : 'CE';
+  const rawExpiry = Number(getQueryParam(req.query, 'expiryIndex'));
+  const expiryIndex = Number.isFinite(rawExpiry)
+    ? Math.max(0, Math.min(3, Math.floor(rawExpiry)))
+    : 0;
+
+  try {
+    const candles = await fetchYahooNifty15m();
+    const latestSpot = candles[candles.length - 1]?.close ?? 0;
+    const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
+    const oc = await fetchLiveOptionChain(atmStrike, requestedType, expiryIndex);
+
+    const lastUpdatedIst = `${new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date())} IST`;
+
+    res.status(200).json({
+      ok: true,
+      spot: latestSpot,
+      atmStrike,
+      optionLtp: oc.ltp,
+      optionSource: oc.source,
+      weeklyExpiry: oc.weeklyExpiry,
+      expiryDates: oc.expiryDates,
+      contractSymbol: oc.contractSymbol,
+      optionChain: oc.optionChain,
+      optionCandles: oc.optionCandles,
+      lastUpdatedIst,
+      candles,
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to fetch live market feed',
+    });
+  }
+}

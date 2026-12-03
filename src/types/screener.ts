@@ -1,0 +1,298 @@
+export type ExecutionMode = 'ALERT' | 'FYERS';
+export type OptionDirection = 'CE' | 'PE' | 'HOLD';
+export type MarketRegime =
+  | 'LIVE_60'
+  | 'TWO_WAY_SWING'
+  | 'SCREENSHOT_TREND'
+  | 'BEAR_REVERSAL';
+
+export interface StrategyConfig {
+  emaFast: number;
+  emaMid: number;
+  emaSlow: number;
+  hullLength: number;
+  hullMult: number;
+  hullMtfMinutes: number;
+  stFastPeriod: number;
+  stFastMult: number;
+  stSlowPeriod: number;
+  stSlowMult: number;
+  renkoAtrPeriod: number;
+  renkoAtrMult: number;
+  renkoLookback: number;
+  smcSwingLength: number;
+  smcInternalLength: number;
+  volumeSmaPeriod: number;
+  kcPeriod: number;
+  kcMult: number;
+  kcVolumeMult: number;
+  rsiPeriod: number;
+  rsiWmaPeriod: number;
+  requireDualSupertrend: boolean;
+  requireEma71Filter: boolean;
+  checkFromDayFirstCandle: boolean;
+  strikeStep: number;
+  strikeOffset: number;
+  expiryWeekOffset: number;
+  impliedVolatility: number;
+  lotSize: number;
+  lots: number;
+  estimatedAtmPremium: number;
+  stopLossPoints: number;
+  targetPoints: number;
+  trailingSlPoints: number;
+  breakevenTriggerPoints: number;
+  trailStepPoints: number;
+  targetLockPoints: number;
+  optionDelta: number;
+  maxTradesPerDay: number;
+  entryStartHhmm: string;
+  entryEndHhmm: string;
+  eodReminderHhmm: string;
+  executionMode: ExecutionMode;
+  enableTelegram: boolean;
+  enableWebhook: boolean;
+  webhookUrl: string;
+}
+
+export interface Candle {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface ComputedBar extends Candle {
+  isDayFirstCandle: boolean;
+  ema9: number;
+  ema14: number;
+  ema21: number;
+  ema71: number;
+  hull: number;
+  hullBull: boolean;
+  stFast: number;
+  stFastDir: 1 | -1;
+  stSlow: number;
+  stSlowDir: 1 | -1;
+  renkoDir: 1 | -1;
+  smcBias: 1 | -1 | 0;
+  smcEvent: string;
+  volSma: number;
+  kcUpper: number;
+  kcMiddle: number;
+  kcLower: number;
+  kcAtr: number;
+  kcGoodVolume: boolean;
+  kcBullSetup: boolean;
+  kcBearSetup: boolean;
+  kcBullTrigger: boolean;
+  kcBearTrigger: boolean;
+  kcSetupHigh: number | null;
+  kcSetupLow: number | null;
+  kcReason: string;
+  rsi4: number;
+  rsiWma21: number;
+  rsiCrossUp: boolean;
+  rsiCrossDown: boolean;
+  rsiBullTrigger: boolean;
+  rsiBearTrigger: boolean;
+  rsiSetupHigh: number | null;
+  rsiSetupLow: number | null;
+  rsiSlLevel: number | null;
+  rsiReason: string;
+  emaBull: boolean;
+  emaBear: boolean;
+  emaCrossUp: boolean;
+  emaCrossDown: boolean;
+  stGreen: boolean;
+  stRed: boolean;
+  bullAligned: boolean;
+  bearAligned: boolean;
+  bullTrigger: boolean;
+  bearTrigger: boolean;
+  triggerReason: string;
+  bullScore: number;
+  bearScore: number;
+  direction: OptionDirection;
+}
+
+export interface KeltnerScanResult {
+  dayPrefix: string;
+  dayBars: ComputedBar[];
+  status: 'TRIGGERED' | 'ARMED' | 'WAIT';
+  direction: 'CE' | 'PE';
+  signalTime: string;
+  entrySpot: number;
+  setupTriggerLevel: number | null;
+  spotSl: number;
+  spotRisk: number;
+  spotTarget: number;
+  reason: string;
+  latestBar: ComputedBar;
+}
+
+export interface RsiWmaScanResult {
+  dayPrefix: string;
+  dayBars: ComputedBar[];
+  status: 'TRIGGERED' | 'ARMED' | 'WAIT';
+  direction: 'CE' | 'PE';
+  signalTime: string;
+  setupTime: string;
+  entrySpot: number;
+  setupTriggerLevel: number | null;
+  spotSl: number;
+  spotRisk: number;
+  spotTarget: number;
+  reason: string;
+  latestBar: ComputedBar;
+}
+
+export interface IndicatorCheck {
+  label: string;
+  bullish: boolean;
+  bearish: boolean;
+  valueText: string;
+}
+
+export interface OptionBar {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  ema9: number;
+  ema14: number;
+  rsi4: number;
+  rsiWma21: number;
+  optRsiCrossUp: boolean;
+  optRsiCrossDown: boolean;
+  optRsiBullTrigger: boolean;
+  optRsiSetupHigh: number | null;
+  optRsiSlLevel: number | null;
+  spotRsiBullTrigger: boolean;
+  spotRsiBearTrigger: boolean;
+  spotRsiCrossUp: boolean;
+  spotRsiCrossDown: boolean;
+  kcBullTrigger: boolean;
+  kcBearTrigger: boolean;
+  bullTrigger: boolean;
+  bearTrigger: boolean;
+  isDayFirstCandle: boolean;
+}
+
+export interface AlertOrder {
+  orderId: string;
+  scannerName?: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  timestamp: string;
+  armedTime?: string;
+  exitTime?: string;
+  mode: ExecutionMode;
+  action: 'BUY' | 'EXIT';
+  symbol: string;
+  displayName: string;
+  strike: number;
+  optionType: 'CE' | 'PE';
+  quantity: number;
+  estPremium: number;
+  currentOptionPrice?: number;
+  optionSlValue: number;
+  trailingSlOption: number;
+  highSinceEntry: number;
+  optionTargetValue: number;
+  capitalRequired: number;
+  spotPrice: number;
+  currentSpot?: number;
+  exitSpot?: number;
+  exitOptionPrice?: number;
+  stopLossSpot: number;
+  trailingSlSpot: number;
+  targetSpot: number;
+  spotMovedPts?: number;
+  riskInr?: number;
+  rewardTargetInr?: number;
+  pnlPoints: number;
+  pnlInr: number;
+  status: string;
+  logicReason: string;
+}
+
+export interface TodayTradeEntry {
+  tradeNo: number;
+  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  armedTime: string;
+  entryTime: string;
+  exitTime: string;
+  isOpen: boolean;
+  direction: 'CE' | 'PE';
+  strike: number;
+  displayName: string;
+  fyersSymbol: string;
+  quantity: number;
+  entrySpot: number;
+  currentSpot: number;
+  spotMovedPts: number;
+  optionEntry: number;
+  optionCurrent: number;
+  optionMovedPts: number;
+  peakOptionPts: number;
+  capitalRequired: number;
+  optionSlValue: number;
+  optionTslValue: number;
+  optionTargetValue: number;
+  spotSl: number;
+  spotTarget: number;
+  riskInr: number;
+  rewardTargetInr: number;
+  rrAchieved: number;
+  pnlPoints: number;
+  pnlInr: number;
+  status: string;
+  reason: string;
+}
+
+export interface BacktestTrade {
+  tradeNo: number;
+  entryTime: string;
+  exitTime: string;
+  direction: 'CE' | 'PE';
+  atmStrike: number;
+  fyersSymbol: string;
+  quantity: number;
+  estPremium: number;
+  optionInitialSl: number;
+  optionTrailingSlExit: number;
+  optionTargetPrice: number;
+  optionExitPrice: number;
+  highSinceEntry: number;
+  capitalRequired: number;
+  entrySpot: number;
+  exitSpot: number;
+  exitReason: string;
+  logicReason: string;
+  pnlPoints: number;
+  pnlInr: number;
+}
+
+export interface BacktestSummary {
+  barsTested: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  netPoints: number;
+  netInr: number;
+  maxDrawdownPoints: number;
+  avgCapitalRequired: number;
+  roiPercent: number;
+  trades: BacktestTrade[];
+  equityCurve: Array<{ label: string; equityInr: number; points: number }>;
+}
+
+export interface PythonFileItem {
+  filename: string;
+  title: string;
+  description: string;
+  content: string;
+}

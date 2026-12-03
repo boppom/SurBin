@@ -1,0 +1,6 @@
+{
+  "name": "NIFTY50 ATM Screener & Alert Executor",
+  "description": "15m NIFTY50 multi-indicator screener, ATM strike selector, alert-based trade execution engine, and Fyers API v3 Python bot generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

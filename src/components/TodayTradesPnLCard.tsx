@@ -1,0 +1,341 @@
+import React from 'react';
+import { BellRing, BookOpen, TrendingDown, TrendingUp } from 'lucide-react';
+import { TodayTradeEntry } from '../types/screener';
+import { CopyStrikeButton } from './CopyStrikeButton';
+
+interface ArmedSetupInfo {
+  status: 'ARMED' | 'TRIGGERED' | 'WAIT';
+  direction: 'CE' | 'PE';
+  signalTime: string;
+  triggerLevel: number | null;
+  strikeLabel: string;
+  optionLtp: number;
+  capitalRequired: number;
+  optionSl: number;
+  optionTarget: number;
+  spotSl: number;
+}
+
+interface TodayTradesPnLCardProps {
+  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  trades: TodayTradeEntry[];
+  armedSetup?: ArmedSetupInfo;
+  onSyncToJournal?: () => void;
+  onOpenSeparateJournal?: () => void;
+}
+
+export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
+  scannerName,
+  trades,
+  armedSetup,
+  onSyncToJournal,
+  onOpenSeparateJournal,
+}) => {
+  const closedWins = trades.filter((t) => t.pnlInr > 0).length;
+  const closedLosses = trades.filter((t) => t.pnlInr < 0).length;
+  const netPts = trades.reduce((s, t) => s + t.pnlPoints, 0);
+  const netInr = trades.reduce((s, t) => s + t.pnlInr, 0);
+  const totalRiskInr = trades.reduce((s, t) => s + t.riskInr, 0);
+  const totalCapUsed = trades.reduce((s, t) => Math.max(s, t.capitalRequired), 0);
+  const overallRr = totalRiskInr > 0 ? netInr / totalRiskInr : 0;
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Today&apos;s Entries, Dynamic TSL &amp; Live P&amp;L Status — {scannerName}
+          </h2>
+          <p className="text-xs text-slate-500">
+            Tracks every entry taken today from armed candles with ATM strike, price moved, capital required, SL, TSL, target &amp; R:R status.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onSyncToJournal && trades.length > 0 && (
+            <button
+              type="button"
+              onClick={onSyncToJournal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              <span>Log All Today ({trades.length}) to {scannerName} Journal</span>
+            </button>
+          )}
+          {onOpenSeparateJournal && (
+            <button
+              type="button"
+              onClick={onOpenSeparateJournal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Open {scannerName} Journal</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Live Armed Candle Alert Strip (whenever armed candle is waiting for High/Low break) */}
+      {armedSetup && armedSetup.status === 'ARMED' && armedSetup.triggerLevel !== null && (
+        <div className="px-4 py-3 bg-blue-50/80 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <BellRing className="w-4 h-4 text-blue-700 shrink-0 mt-0.5 animate-pulse" />
+            <div className="text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-bold text-blue-950">
+                  ARMED CANDLE ALERT ({armedSetup.signalTime}) · {armedSetup.strikeLabel}
+                </p>
+                <CopyStrikeButton copyText={armedSetup.strikeLabel} />
+              </div>
+              <p className="text-blue-900 mt-0.5">
+                Ready for entry: Take BUY {armedSetup.strikeLabel} as soon as Spot breaks{' '}
+                <span className="font-mono font-bold">
+                  {armedSetup.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
+                  {armedSetup.triggerLevel.toFixed(1)}
+                </span>{' '}
+                · Spot SL {armedSetup.spotSl.toFixed(1)}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+            <span className="text-slate-700">
+              LTP <strong>₹{armedSetup.optionLtp.toFixed(2)}</strong>
+            </span>
+            <span className="text-slate-700">
+              Cap <strong>₹{armedSetup.capitalRequired.toLocaleString('en-IN')}</strong>
+            </span>
+            <span className="text-red-700 font-semibold">
+              SL ₹{armedSetup.optionSl.toFixed(2)}
+            </span>
+            <span className="text-emerald-700 font-semibold">
+              1:2 Tgt ₹{armedSetup.optionTarget.toFixed(2)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Today P&L & Risk-Reward Summary KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 p-4 bg-slate-50/60 border-b border-slate-200">
+        <div className="bg-white border border-slate-200 rounded-lg p-3">
+          <p className="text-[11px] font-medium text-slate-500">Entries Taken Today</p>
+          <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+            {trades.length}
+          </p>
+          <p className="text-[11px] font-mono text-slate-600">
+            {closedWins}W / {closedLosses}L · {trades.filter((t) => t.isOpen).length} Open
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-3">
+          <p className="text-[11px] font-medium text-slate-500">Max Capital Required</p>
+          <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+            ₹{totalCapUsed.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          </p>
+          <p className="text-[11px] font-mono text-slate-600">
+            Total Risk ₹{totalRiskInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-3">
+          <p className="text-[11px] font-medium text-slate-500">Net Option Move</p>
+          <p
+            className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${
+              netPts >= 0 ? 'text-emerald-700' : 'text-red-700'
+            }`}
+          >
+            {netPts >= 0 ? '+' : ''}
+            {netPts.toFixed(1)} pts
+          </p>
+          <p className="text-[11px] font-mono text-slate-600">
+            {trades.length > 0
+              ? `Win Rate ${((closedWins / trades.length) * 100).toFixed(0)}%`
+              : 'No completed trades'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-3">
+          <p className="text-[11px] font-medium text-slate-500">Achieved Risk : Reward</p>
+          <p
+            className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${
+              overallRr >= 0 ? 'text-emerald-700' : 'text-red-700'
+            }`}
+          >
+            {overallRr >= 0 ? `+${overallRr.toFixed(2)}R` : `${overallRr.toFixed(2)}R`}
+          </p>
+          <p className="text-[11px] font-mono text-slate-600">
+            {netInr >= 0 ? 'Strategy Working' : 'In Drawdown'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-3 col-span-2 lg:col-span-1">
+          <p className="text-[11px] font-medium text-slate-500">Today&apos;s P&amp;L Status</p>
+          <p
+            className={`text-lg font-extrabold font-mono tabular-nums mt-0.5 ${
+              netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+            }`}
+          >
+            {netInr >= 0 ? '+' : '-'}₹
+            {Math.abs(netInr).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          </p>
+          <p className="text-[11px] font-mono text-slate-600">
+            {trades.some((t) => t.isOpen) ? 'Includes Open Live Trade' : 'Realized Today'}
+          </p>
+        </div>
+      </div>
+
+      {/* Detailed Entries Table */}
+      {trades.length === 0 ? (
+        <div className="p-6 text-center text-xs text-slate-500">
+          No armed-candle breakout entries triggered yet today for {scannerName}. Entries will appear automatically as soon as an armed candle&apos;s High/Low breaks.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-medium">
+                <th className="py-2.5 px-3"># / Entry → Exit</th>
+                <th className="py-2.5 px-3">ATM Strike</th>
+                <th className="py-2.5 px-3 text-right">Spot Move</th>
+                <th className="py-2.5 px-3 text-right">Option Move &amp; Peak</th>
+                <th className="py-2.5 px-3 text-right">Capital Req.</th>
+                <th className="py-2.5 px-3 text-right">SL / TSL / Target</th>
+                <th className="py-2.5 px-3 text-right">Risk vs Reward</th>
+                <th className="py-2.5 px-3">Status</th>
+                <th className="py-2.5 px-3 text-right">P&amp;L Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {trades
+                .slice()
+                .reverse()
+                .map((t) => (
+                  <tr
+                    key={`${t.tradeNo}-${t.entryTime}`}
+                    className={t.isOpen ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'}
+                  >
+                    <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                      <span className="font-bold text-slate-900">#{t.tradeNo}</span>{' '}
+                      <span className="text-slate-700">{t.entryTime}</span>
+                      <span className="block text-[11px] text-slate-500">
+                        Armed {t.armedTime} · Exit {t.exitTime}
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 font-bold ${
+                            t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {t.direction === 'CE' ? (
+                            <TrendingUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <TrendingDown className="w-3.5 h-3.5" />
+                          )}
+                          {t.strike} {t.direction}
+                        </span>
+                        <CopyStrikeButton copyText={t.displayName} />
+                      </div>
+                      <span className="block text-[11px] font-mono text-slate-500">
+                        {t.quantity} Qty
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={`font-semibold ${
+                          t.spotMovedPts >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {t.spotMovedPts >= 0 ? '+' : ''}
+                        {t.spotMovedPts.toFixed(1)}p
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        {t.entrySpot.toFixed(1)} → {t.currentSpot.toFixed(1)}
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={`font-semibold ${
+                          t.optionMovedPts >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {t.optionMovedPts >= 0 ? '+' : ''}
+                        {t.optionMovedPts.toFixed(1)}p
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        ₹{t.optionEntry.toFixed(1)} → ₹{t.optionCurrent.toFixed(1)} (Pk +{t.peakOptionPts.toFixed(1)}p)
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                      ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span className="text-red-700 font-semibold">
+                        SL ₹{t.optionSlValue.toFixed(1)}
+                      </span>{' '}
+                      /{' '}
+                      <span className="text-amber-700 font-semibold">
+                        TSL ₹{t.optionTslValue.toFixed(1)}
+                      </span>{' '}
+                      /{' '}
+                      <span className="text-emerald-700 font-semibold">
+                        Tgt ₹{t.optionTargetValue.toFixed(1)}
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        Spot SL {t.spotSl.toFixed(1)} · Tgt {t.spotTarget.toFixed(1)}
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={`font-bold ${
+                          t.rrAchieved >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {t.rrAchieved >= 0 ? `+${t.rrAchieved.toFixed(2)}R` : `${t.rrAchieved.toFixed(2)}R`}
+                      </span>
+                      <span className="block text-[11px] text-slate-500">
+                        Risk ₹{t.riskInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} / Tgt +₹{t.rewardTargetInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                      </span>
+                    </td>
+
+                    <td className="py-2.5 px-3 font-mono font-semibold whitespace-nowrap">
+                      <span
+                        className={
+                          t.status === 'OPEN (LIVE)'
+                            ? 'text-blue-700'
+                            : t.pnlInr >= 0
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                        }
+                      >
+                        {t.status}
+                      </span>
+                    </td>
+
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${
+                        t.pnlInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {t.pnlInr >= 0 ? '+' : '-'}₹
+                      {Math.abs(t.pnlInr).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                      <span className="block text-[11px] font-medium">
+                        ({t.pnlPoints >= 0 ? '+' : ''}
+                        {t.pnlPoints.toFixed(1)}p)
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+};

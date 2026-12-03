@@ -1,0 +1,23 @@
+# NIFTY 50 15-Min Signal & Option TSL Alert Engine
+
+Clean, modular Python signal & alert engine for manual NIFTY 50 ATM option execution.
+
+## Architecture
+- `config.py`: Indicator settings (`EMA 9/21`, `SuperTrend 21/1 & 14/2`), `40/120` option TSL rules, IST hours (`09:30–15:00`), EOD reminder (`15:15`), and Telegram credentials.
+- `data_feed.py`: Placeholder data layer (`fetch_live_candles()` using `yfinance` `^NSEI` + `fetch_option_ltp()` simulated ticks) ready for FYERS API v3 drop-in later.
+- `indicators.py`: Calculates `EMA 9`, `EMA 21`, `SuperTrend (21, 1)`, and `SuperTrend (14, 2)` via `pandas_ta`.
+- `tsl_manager.py`: Tracks Option risk directly (`Initial_SL = Entry - 40`, Breakeven at `+40`, `+20` step trail, `+100` lock / Target alert at `+120`, and `ST(21,1)` reversal exit).
+- `alerts_logger.py`: Sends Telegram Bot API alerts, logs timestamped console output, persists `active_trade_state.json`, and writes `trade_alerts.csv`.
+- `nifty_signal_engine.py`: Main real-time loop (no `place_order`, manual trade execution).
+- `backtest.py`: 60-candle backtest runner.
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+
+export BOT_TOKEN="your_telegram_bot_token"
+export CHAT_ID="your_telegram_chat_id"
+
+python nifty_signal_engine.py
+```

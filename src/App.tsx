@@ -1,0 +1,2872 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BarChart3,
+  BellRing,
+  BookOpen,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Image as ImageIcon,
+  Layers,
+  Menu,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  TrendingUp,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+
+import niftySignalEnginePy from '../python_bot/nifty_signal_engine.py?raw';
+import keltnerScannerPy from '../python_bot/keltner_scanner.py?raw';
+import rsiWmaScannerPy from '../python_bot/rsi_wma_scanner.py?raw';
+import dataFeedPy from '../python_bot/data_feed.py?raw';
+import indicatorsPy from '../python_bot/indicators.py?raw';
+import tslManagerPy from '../python_bot/tsl_manager.py?raw';
+import alertsLoggerPy from '../python_bot/alerts_logger.py?raw';
+import backtestPy from '../python_bot/backtest.py?raw';
+import requirementsTxt from '../python_bot/requirements.txt?raw';
+import readmeMd from '../python_bot/README.md?raw';
+
+import { BacktestView } from './components/BacktestView';
+import { CandlestickChart } from './components/CandlestickChart';
+import { ChartMappingView } from './components/ChartMappingView';
+import { CodeViewer } from './components/CodeViewer';
+import { CopyStrikeButton } from './components/CopyStrikeButton';
+import { KeltnerScannerView } from './components/KeltnerScannerView';
+import { OptionStrikeChart } from './components/OptionStrikeChart';
+import { RsiWmaScannerView } from './components/RsiWmaScannerView';
+import { StrategyConfigPanel } from './components/StrategyConfigPanel';
+import { TodayTradesPnLCard } from './components/TodayTradesPnLCard';
+import {
+  AlertOrder,
+  Candle,
+  MarketRegime,
+  PythonFileItem,
+  StrategyConfig,
+  TodayTradeEntry,
+} from './types/screener';
+import { generateConfigPy } from './utils/configGenerator';
+import {
+  buildTodayTradesForScanner,
+  calculateKeltnerOptionRisk,
+  calculateOptionLevels,
+  calculateRsiWmaOptionRisk,
+  computeBars,
+  computeOptionBars,
+  DEFAULT_CONFIG,
+  evaluateOptionRiskTs,
+  formatFyersOptionSymbol,
+  generateNiftyDataset,
+  getIndicatorChecklist,
+  getRealtimeEmaVerdict,
+  run60BarBacktest,
+  scanDayFromFirstCandle,
+  scanKeltnerScanner,
+  scanRsiWmaScanner,
+} from './utils/screenerEngine';
+import { createZipBlob } from './utils/zipBuilder';
+
+type NavTab =
+  | 'screener'
+  | 'keltner'
+  | 'rsi_wma'
+  | 'backtest'
+  | 'journal'
+  | 'code'
+  | 'config'
+  | 'mapping';
+
+const NAV_ITEMS: Array<{
+  id: NavTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'screener', label: 'EMA + ST Screener', icon: Activity },
+  { id: 'keltner', label: 'Keltner (50,1) Scanner', icon: Layers },
+  { id: 'rsi_wma', label: 'RSI(4) + WMA(21)', icon: TrendingUp },
+  { id: 'backtest', label: '60-Bar Backtest', icon: BarChart3 },
+  { id: 'journal', label: 'Trade Journal', icon: BookOpen },
+  { id: 'code', label: 'Python Codebase', icon: Code2 },
+  { id: 'config', label: 'Strategy & Alerts', icon: SlidersHorizontal },
+  { id: 'mapping', label: 'Chart Mapping', icon: ImageIcon },
+];
+
+function playAlertChime(isBull: boolean) {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isBull ? 740 : 440, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(isBull ? 987 : 330, ctx.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch {
+    // Ignore audio restrictions
+  }
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('screener');
+  const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [config, setConfig] = useState<StrategyConfig>(DEFAULT_CONFIG);
+  const [regime, setRegime] = useState<MarketRegime>('LIVE_60');
+  const [candles, setCandles] = useState<Candle[]>(() =>
+    generateNiftyDataset('TWO_WAY_SWING')
+  );
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [isLiveAutoScan, setIsLiveAutoScan] = useState(true);
+  const [copiedType, setCopiedType] = useState<'strike' | 'symbol' | null>(null);
+
+  interface LiveChainQuote {
+    ceLtp: number | null;
+    peLtp: number | null;
+    ceSymbol: string | null;
+    peSymbol: string | null;
+  }
+
+  const [liveChainByWeek, setLiveChainByWeek] = useState<
+    Record<number, Record<number, LiveChainQuote>>
+  >({});
+  const [liveExpiryByWeek, setLiveExpiryByWeek] = useState<Record<number, string>>({});
+  const [liveFeedActive, setLiveFeedActive] = useState(false);
+  const [syncingLive, setSyncingLive] = useState(false);
+  const [lastSyncedIst, setLastSyncedIst] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const lastEmaSignalKeyRef = useRef<string>('');
+  const lastKcSignalKeyRef = useRef<string>('');
+  const lastRsiSignalKeyRef = useRef<string>('');
+  const lastKcArmedKeyRef = useRef<string>('');
+  const lastRsiArmedKeyRef = useRef<string>('');
+
+  const [armedAlert, setArmedAlert] = useState<{
+    scannerName: 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+    direction: 'CE' | 'PE';
+    candleTime: string;
+    triggerLevel: number;
+    spotSl: number;
+    strikeLabel: string;
+    ltp: number;
+    optionSl: number;
+    optionTarget: number;
+    capitalRequired: number;
+  } | null>(null);
+  const [journalTab, setJournalTab] = useState<
+    'RSI(4)/WMA(21)' | 'Keltner (50,1)' | 'EMA+ST'
+  >('RSI(4)/WMA(21)');
+
+  const [liveAlert, setLiveAlert] = useState<AlertOrder | null>(null);
+  const [journal, setJournal] = useState<AlertOrder[]>([]);
+
+  const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
+  const latestBar = computedBars[computedBars.length - 1];
+  const checklist = useMemo(() => getIndicatorChecklist(latestBar), [latestBar]);
+  const todayScan = useMemo(
+    () => scanDayFromFirstCandle(candles, config),
+    [candles, config]
+  );
+  const emaVerdict = useMemo(() => getRealtimeEmaVerdict(todayScan), [todayScan]);
+  const kcScan = useMemo(
+    () => scanKeltnerScanner(computedBars, config),
+    [computedBars, config]
+  );
+  const rsiScan = useMemo(
+    () => scanRsiWmaScanner(computedBars, config),
+    [computedBars, config]
+  );
+
+  const emaTodayTrades = useMemo(
+    () =>
+      buildTodayTradesForScanner({
+        scannerName: 'EMA+ST',
+        bars: computedBars,
+        cfg: config,
+        liveChain: liveChainByWeek[config.expiryWeekOffset],
+        liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+      }),
+    [computedBars, config, liveChainByWeek, liveExpiryByWeek]
+  );
+
+  const backtestCandles = useMemo(
+    () => (regime === 'LIVE_60' ? candles : generateNiftyDataset(regime)),
+    [regime, candles]
+  );
+  const backtestSummary = useMemo(
+    () => run60BarBacktest(backtestCandles, config, 60),
+    [backtestCandles, config]
+  );
+
+  const activeSide: 'CE' | 'PE' =
+    emaVerdict.status === 'BUY_CE'
+      ? 'CE'
+      : emaVerdict.status === 'BUY_PE'
+        ? 'PE'
+        : emaVerdict.direction;
+
+  const signalSpot = latestBar.close;
+  const signalAtm = Math.round(signalSpot / config.strikeStep) * config.strikeStep;
+  const targetStrike =
+    activeSide === 'CE'
+      ? signalAtm + config.strikeOffset * config.strikeStep
+      : signalAtm - config.strikeOffset * config.strikeStep;
+
+  const currWkLiveQuote = liveChainByWeek[0]?.[targetStrike];
+  const nextWkLiveQuote = liveChainByWeek[1]?.[targetStrike];
+  const currWkLiveLtp =
+    activeSide === 'CE' ? currWkLiveQuote?.ceLtp ?? null : currWkLiveQuote?.peLtp ?? null;
+  const nextWkLiveLtp =
+    activeSide === 'CE' ? nextWkLiveQuote?.ceLtp ?? null : nextWkLiveQuote?.peLtp ?? null;
+  const liveMatchedLtp =
+    config.expiryWeekOffset === 0 ? currWkLiveLtp : nextWkLiveLtp;
+
+  const atmContract = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        signalSpot,
+        activeSide,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        liveMatchedLtp,
+        config.expiryWeekOffset,
+        config.impliedVolatility,
+        liveExpiryByWeek[config.expiryWeekOffset]
+      ),
+    [
+      signalSpot,
+      activeSide,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      liveMatchedLtp,
+      config.expiryWeekOffset,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+
+  const nextWeekPreview = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        signalSpot,
+        activeSide,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        nextWkLiveLtp,
+        1,
+        config.impliedVolatility,
+        liveExpiryByWeek[1]
+      ),
+    [
+      signalSpot,
+      activeSide,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      nextWkLiveLtp,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+
+  const currentWeekPreview = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        signalSpot,
+        activeSide,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        currWkLiveLtp,
+        0,
+        config.impliedVolatility,
+        liveExpiryByWeek[0]
+      ),
+    [
+      signalSpot,
+      activeSide,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      currWkLiveLtp,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+
+  const optionLevels = useMemo(
+    () =>
+      calculateOptionLevels(
+        atmContract.estimatedPremium,
+        config.stopLossPoints,
+        config.targetPoints
+      ),
+    [atmContract.estimatedPremium, config.stopLossPoints, config.targetPoints]
+  );
+
+  const optionBars = useMemo(
+    () =>
+      computeOptionBars(
+        computedBars,
+        atmContract.strike,
+        activeSide,
+        atmContract.expiryInfo.dteDays,
+        liveMatchedLtp,
+        config.optionDelta,
+        config.impliedVolatility,
+        config.rsiPeriod,
+        config.rsiWmaPeriod
+      ),
+    [
+      computedBars,
+      atmContract.strike,
+      activeSide,
+      atmContract.expiryInfo.dteDays,
+      liveMatchedLtp,
+      config.optionDelta,
+      config.impliedVolatility,
+      config.rsiPeriod,
+      config.rsiWmaPeriod,
+    ]
+  );
+
+  const spotTradeLevels = useMemo(() => {
+    const entrySpot =
+      emaVerdict.status !== 'WAIT' && liveAlert && liveAlert.optionType === activeSide
+        ? liveAlert.spotPrice
+        : latestBar.close;
+    const isCe = activeSide === 'CE';
+    const spotMoveSl = config.stopLossPoints / Math.max(0.2, config.optionDelta);
+    const spotMoveTgt = config.targetPoints / Math.max(0.2, config.optionDelta);
+    return {
+      entryPrice: entrySpot,
+      slPrice: Number((isCe ? entrySpot - spotMoveSl : entrySpot + spotMoveSl).toFixed(2)),
+      targetPrice: Number((isCe ? entrySpot + spotMoveTgt : entrySpot - spotMoveTgt).toFixed(2)),
+      side: activeSide,
+    };
+  }, [
+    emaVerdict.status,
+    liveAlert,
+    latestBar.close,
+    activeSide,
+    config.stopLossPoints,
+    config.targetPoints,
+    config.optionDelta,
+  ]);
+
+  const kcVerdictAtm = Math.round(kcScan.entrySpot / config.strikeStep) * config.strikeStep;
+  const kcVerdictStrike =
+    kcScan.direction === 'CE'
+      ? kcVerdictAtm + config.strikeOffset * config.strikeStep
+      : kcVerdictAtm - config.strikeOffset * config.strikeStep;
+  const kcQuote = liveChainByWeek[config.expiryWeekOffset]?.[kcVerdictStrike];
+  const kcLiveLtp =
+    kcScan.direction === 'CE' ? kcQuote?.ceLtp ?? null : kcQuote?.peLtp ?? null;
+  const kcContract = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        kcScan.entrySpot,
+        kcScan.direction,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        kcLiveLtp,
+        config.expiryWeekOffset,
+        config.impliedVolatility,
+        liveExpiryByWeek[config.expiryWeekOffset]
+      ),
+    [
+      kcScan.entrySpot,
+      kcScan.direction,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      kcLiveLtp,
+      config.expiryWeekOffset,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+  const kcVerdictRisk = useMemo(
+    () =>
+      calculateKeltnerOptionRisk({
+        optionEntry: kcContract.estimatedPremium,
+        entrySpot: kcScan.entrySpot,
+        kcMiddleSpot: kcScan.spotSl,
+        optionType: kcScan.direction,
+        optionDelta: config.optionDelta,
+      }),
+    [
+      kcContract.estimatedPremium,
+      kcScan.entrySpot,
+      kcScan.spotSl,
+      kcScan.direction,
+      config.optionDelta,
+    ]
+  );
+
+  const rsiVerdictAtm = Math.round(rsiScan.entrySpot / config.strikeStep) * config.strikeStep;
+  const rsiVerdictStrike =
+    rsiScan.direction === 'CE'
+      ? rsiVerdictAtm + config.strikeOffset * config.strikeStep
+      : rsiVerdictAtm - config.strikeOffset * config.strikeStep;
+  const rsiQuote = liveChainByWeek[config.expiryWeekOffset]?.[rsiVerdictStrike];
+  const rsiLiveLtp =
+    rsiScan.direction === 'CE' ? rsiQuote?.ceLtp ?? null : rsiQuote?.peLtp ?? null;
+  const rsiContract = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        rsiScan.entrySpot,
+        rsiScan.direction,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        rsiLiveLtp,
+        config.expiryWeekOffset,
+        config.impliedVolatility,
+        liveExpiryByWeek[config.expiryWeekOffset]
+      ),
+    [
+      rsiScan.entrySpot,
+      rsiScan.direction,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      rsiLiveLtp,
+      config.expiryWeekOffset,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+  const rsiVerdictRisk = useMemo(
+    () =>
+      calculateRsiWmaOptionRisk({
+        optionEntry: rsiContract.estimatedPremium,
+        entrySpot: rsiScan.entrySpot,
+        candleSlSpot: rsiScan.spotSl,
+        optionType: rsiScan.direction,
+        optionDelta: config.optionDelta,
+      }),
+    [
+      rsiContract.estimatedPremium,
+      rsiScan.entrySpot,
+      rsiScan.spotSl,
+      rsiScan.direction,
+      config.optionDelta,
+    ]
+  );
+
+  const pythonFiles: PythonFileItem[] = useMemo(
+    () => [
+      {
+        filename: 'nifty_signal_engine.py',
+        title: 'Main 15m Signal & Option TSL Engine',
+        description:
+          'Monitors closed 15m spot candles (09:30–15:00 IST), tracks Option 40/120 step TSL & 15:15 IST reminder.',
+        content: niftySignalEnginePy,
+      },
+      {
+        filename: 'keltner_scanner.py',
+        title: 'Keltner Channel (50, 1) + Volume Scanner',
+        description:
+          'Breakout beyond KC(50,1) + Volume, High/Low trigger for ATM CE/PE, KC Middle Band SL, and 1:2 Target.',
+        content: keltnerScannerPy,
+      },
+      {
+        filename: 'rsi_wma_scanner.py',
+        title: 'RSI(4) + WMA(21) Oscillator Scanner',
+        description:
+          'RSI(4) cross above/below WMA(21) on 15m spot, crossover candle High/Low entry trigger, same-candle SL, and 1:2 Target.',
+        content: rsiWmaScannerPy,
+      },
+      {
+        filename: 'indicators.py',
+        title: 'Spot Indicators Engine (pandas_ta)',
+        description:
+          'EMA 9 & EMA 21 crossovers + SuperTrend (21, 1) & SuperTrend (14, 2) evaluation.',
+        content: indicatorsPy,
+      },
+      {
+        filename: 'tsl_manager.py',
+        title: 'Option Chart Exit & Step TSL Manager',
+        description:
+          'Implements -40p initial SL, +40p breakeven lock, +20p step trail, +100p lock at +120p target & ST(21,1) reversal.',
+        content: tslManagerPy,
+      },
+      {
+        filename: 'data_feed.py',
+        title: 'Modular Data Layer (yfinance -> FYERS v3)',
+        description:
+          'Placeholder fetch_live_candles() & fetch_option_ltp() wrappers ready for FYERS API v3 drop-in.',
+        content: dataFeedPy,
+      },
+      {
+        filename: 'alerts_logger.py',
+        title: 'Telegram Bot API, CSV Journal & State JSON',
+        description:
+          'Dispatches Telegram HTML alerts, prints IST console logs, saves active_trade_state.json & trade_alerts.csv.',
+        content: alertsLoggerPy,
+      },
+      {
+        filename: 'backtest.py',
+        title: '60-Candle Backtest Runner',
+        description:
+          'Runs a 60-candle NIFTY50 backtest using exact Option 40/120 TSL rules and Lot 65 sizing.',
+        content: backtestPy,
+      },
+      {
+        filename: 'config.py',
+        title: 'Live-Synced Bot Configuration',
+        description:
+          'Dynamically synced with your Strategy & Alerts settings (EMA 9/21, Lot 65, 40-pt SL, 120-pt TSL).',
+        content: generateConfigPy(config),
+      },
+      {
+        filename: 'requirements.txt',
+        title: 'Python Dependencies',
+        description: 'pandas, pandas-ta, numpy, yfinance, tzdata + optional fyers-apiv3.',
+        content: requirementsTxt,
+      },
+      {
+        filename: 'README.md',
+        title: 'Setup & FYERS Integration Guide',
+        description:
+          'Environment variables (BOT_TOKEN, CHAT_ID) and quick-start instructions.',
+        content: readmeMd,
+      },
+    ],
+    [config]
+  );
+
+  const handleCopyBrokerText = async (type: 'strike' | 'symbol', value: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopiedType(type);
+    setTimeout(() => setCopiedType(null), 1800);
+  };
+
+  const syncFnRef = useRef<
+    (
+      weekOffsetOverride?: number,
+      options?: { silent?: boolean; initialLoad?: boolean }
+    ) => Promise<void>
+  >(async () => {});
+
+  const handleSyncLiveMarket = async (
+    weekOffsetOverride?: number,
+    options?: { silent?: boolean; initialLoad?: boolean }
+  ) => {
+    const expIdx = weekOffsetOverride ?? config.expiryWeekOffset;
+    const otherIdx = expIdx === 0 ? 1 : 0;
+    setSyncingLive(true);
+    if (!options?.silent) {
+      setSyncNotice(null);
+    }
+    try {
+      const [primaryResp, secondaryResp] = await Promise.all([
+        fetch(`/api/nifty-live?type=${activeSide}&expiryIndex=${expIdx}`),
+        fetch(`/api/nifty-live?type=${activeSide}&expiryIndex=${otherIdx}`),
+      ]);
+
+      const primaryData = (await primaryResp.json()) as {
+        ok: boolean;
+        spot?: number;
+        optionLtp?: number | null;
+        optionSource?: string;
+        weeklyExpiry?: string | null;
+        optionChain?: Record<number, LiveChainQuote>;
+        lastUpdatedIst?: string;
+        candles?: Candle[];
+        error?: string;
+      };
+
+      if (!primaryResp.ok || !primaryData.ok || !primaryData.candles || primaryData.candles.length < 30) {
+        throw new Error(primaryData.error ?? 'Market feed unavailable');
+      }
+
+      const nextChains: Record<number, Record<number, LiveChainQuote>> = {
+        ...liveChainByWeek,
+      };
+      const nextExpiries: Record<number, string> = { ...liveExpiryByWeek };
+
+      if (primaryData.optionChain) {
+        nextChains[expIdx] = primaryData.optionChain;
+      }
+      if (primaryData.weeklyExpiry) {
+        nextExpiries[expIdx] = primaryData.weeklyExpiry;
+      }
+
+      if (secondaryResp.ok) {
+        const secData = (await secondaryResp.json()) as {
+          ok: boolean;
+          weeklyExpiry?: string | null;
+          optionChain?: Record<number, LiveChainQuote>;
+        };
+        if (secData.ok && secData.optionChain) {
+          nextChains[otherIdx] = secData.optionChain;
+        }
+        if (secData.ok && secData.weeklyExpiry) {
+          nextExpiries[otherIdx] = secData.weeklyExpiry;
+        }
+      }
+
+      setLiveChainByWeek(nextChains);
+      setLiveExpiryByWeek(nextExpiries);
+      setLiveFeedActive(true);
+      setLastSyncedIst(
+        primaryData.lastUpdatedIst ??
+          `${new Intl.DateTimeFormat('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          }).format(new Date())} IST`
+      );
+      setCandles(primaryData.candles);
+
+      const scan = scanDayFromFirstCandle(primaryData.candles, config);
+      const verdict = getRealtimeEmaVerdict(scan);
+      const liveComputed = computeBars(primaryData.candles, config);
+      const kcLive = scanKeltnerScanner(liveComputed, config);
+      const rsiLive = scanRsiWmaScanner(liveComputed, config);
+      const currBar = scan.latestBar;
+      const dir = verdict.direction;
+      const barAtm = Math.round(currBar.close / config.strikeStep) * config.strikeStep;
+      const barStrike =
+        dir === 'CE'
+          ? barAtm + config.strikeOffset * config.strikeStep
+          : barAtm - config.strikeOffset * config.strikeStep;
+      const matchedQuote = nextChains[expIdx]?.[barStrike];
+      const matchedLtp =
+        dir === 'CE' ? matchedQuote?.ceLtp ?? null : matchedQuote?.peLtp ?? null;
+
+      if (matchedLtp && matchedLtp > 0) {
+        setSyncNotice(
+          `Synced live Spot ${primaryData.spot?.toFixed(2)} · Live NSE Chain ${nextExpiries[expIdx] ?? ''} ${barStrike} ${dir} LTP ₹${matchedLtp.toFixed(2)}`
+        );
+      } else {
+        setSyncNotice(
+          `Synced live Spot ${primaryData.spot?.toFixed(2)} · Weekly expiry ${nextExpiries[expIdx] ?? atmContract.expiryInfo.expiryLabel}`
+        );
+      }
+
+      // 1. Update open live orders for the selected scanner with live Option Chain LTP & Option TSL
+      const updateOpenOrder = (order: AlertOrder): AlertOrder => {
+        if (activeTab === 'rsi_wma' && order.status === 'RSI_OPEN_ALERT') {
+          const rQuote = nextChains[expIdx]?.[order.strike];
+          const rLive =
+            order.optionType === 'CE' ? rQuote?.ceLtp ?? null : rQuote?.peLtp ?? null;
+          if (!rLive || rLive <= 0) return order;
+          const riskPts = Math.max(1, order.estPremium - order.optionSlValue);
+          const nextHigh = Math.max(order.highSinceEntry, rLive);
+          const maxGain = nextHigh - order.estPremium;
+          let nextTsl = order.trailingSlOption;
+          if (maxGain >= riskPts * 2) {
+            nextTsl = Math.max(nextTsl, Number((order.estPremium + riskPts * 1.5).toFixed(2)));
+          } else if (maxGain > riskPts) {
+            nextTsl = Math.max(nextTsl, Number((order.estPremium + riskPts * 0.5).toFixed(2)));
+          }
+          const pts = Number((rLive - order.estPremium).toFixed(2));
+          const hitTsl = rLive <= nextTsl;
+          return {
+            ...order,
+            action: hitTsl ? 'EXIT' : order.action,
+            exitTime: hitTsl ? currBar.time : order.exitTime,
+            exitSpot: hitTsl ? currBar.close : order.exitSpot,
+            exitOptionPrice: hitTsl ? nextTsl : order.exitOptionPrice,
+            trailingSlOption: nextTsl,
+            highSinceEntry: nextHigh,
+            pnlPoints: hitTsl ? Number((nextTsl - order.estPremium).toFixed(2)) : pts,
+            pnlInr: hitTsl
+              ? Number(((nextTsl - order.estPremium) * order.quantity).toFixed(2))
+              : Number((pts * order.quantity).toFixed(2)),
+            status: hitTsl
+              ? nextTsl >= order.estPremium + riskPts * 1.45
+                ? 'RSI_TSL_1:1.5'
+                : nextTsl > order.optionSlValue
+                  ? 'RSI_TSL_0.5R'
+                  : 'RSI_SL_HIT'
+              : order.status,
+          };
+        }
+
+        if (activeTab === 'keltner' && order.status === 'KC_OPEN_ALERT') {
+          const kQuote = nextChains[expIdx]?.[order.strike];
+          const kLive =
+            order.optionType === 'CE' ? kQuote?.ceLtp ?? null : kQuote?.peLtp ?? null;
+          if (!kLive || kLive <= 0) return order;
+          const pts = Number((kLive - order.estPremium).toFixed(2));
+          const hitSl = kLive <= order.optionSlValue;
+          const hitTgt = kLive >= order.optionTargetValue;
+          return {
+            ...order,
+            action: hitSl || hitTgt ? 'EXIT' : order.action,
+            exitTime: hitSl || hitTgt ? currBar.time : order.exitTime,
+            exitSpot: hitSl || hitTgt ? currBar.close : order.exitSpot,
+            exitOptionPrice: hitSl || hitTgt ? kLive : order.exitOptionPrice,
+            highSinceEntry: Math.max(order.highSinceEntry, kLive),
+            pnlPoints: pts,
+            pnlInr: Number((pts * order.quantity).toFixed(2)),
+            status: hitTgt
+              ? 'KC_TARGET_1:2'
+              : hitSl
+                ? 'KC_SL_HIT'
+                : order.status,
+          };
+        }
+
+        if (
+          activeTab === 'screener' &&
+          (order.status === 'OPEN_ALERT' || order.status === 'TARGET_120_LOCKED')
+        ) {
+          const q = nextChains[expIdx]?.[order.strike];
+          const chainOptLtp =
+            order.optionType === 'CE' ? q?.ceLtp ?? null : q?.peLtp ?? null;
+          const isCe = order.optionType === 'CE';
+          const fallbackOptClose = Number(
+            Math.max(
+              1,
+              order.estPremium +
+                (isCe ? currBar.close - order.spotPrice : order.spotPrice - currBar.close) *
+                  config.optionDelta
+            ).toFixed(2)
+          );
+          const liveOptPrice =
+            chainOptLtp && chainOptLtp > 0 ? chainOptLtp : fallbackOptClose;
+
+          const riskEval = evaluateOptionRiskTs({
+            optionType: order.optionType,
+            entryPrice: order.estPremium,
+            initialSl: order.optionSlValue,
+            trailingSl: order.trailingSlOption,
+            highSinceEntry: order.highSinceEntry,
+            target120Alerted: order.status === 'TARGET_120_LOCKED',
+            optionHigh: Math.max(liveOptPrice, order.highSinceEntry),
+            optionLow: liveOptPrice,
+            optionClose: liveOptPrice,
+            st1Green: currBar.stFastDir === 1,
+            cfg: config,
+          });
+
+          if (riskEval.exitTriggered && riskEval.exitPrice !== null) {
+            const pts = Number((riskEval.exitPrice - order.estPremium).toFixed(2));
+            return {
+              ...order,
+              action: 'EXIT',
+              exitTime: currBar.time,
+              exitSpot: currBar.close,
+              exitOptionPrice: riskEval.exitPrice,
+              trailingSlOption: riskEval.newTrailingSl,
+              highSinceEntry: riskEval.newHighSinceEntry,
+              pnlPoints: pts,
+              pnlInr: Number((pts * order.quantity).toFixed(2)),
+              status: riskEval.exitReason,
+            };
+          }
+
+          const livePts = Number((liveOptPrice - order.estPremium).toFixed(2));
+          return {
+            ...order,
+            trailingSlOption: riskEval.newTrailingSl,
+            highSinceEntry: riskEval.newHighSinceEntry,
+            pnlPoints: livePts,
+            pnlInr: Number((livePts * order.quantity).toFixed(2)),
+            status: riskEval.target120Milestone ? 'TARGET_120_LOCKED' : order.status,
+          };
+        }
+
+        return order;
+      };
+
+      if (activeTab === 'screener') {
+        setLiveAlert((prev) => (prev ? updateOpenOrder(prev) : prev));
+      }
+      setJournal((prev) => prev.map(updateOpenOrder));
+
+      const syncAllScannerJournals = () => {
+        const scanners: Array<'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)'> = [
+          'RSI(4)/WMA(21)',
+          'Keltner (50,1)',
+          'EMA+ST',
+        ];
+        const autoSynced = scanners.flatMap((targetScanner) =>
+          buildTodayTradesForScanner({
+            scannerName: targetScanner,
+            bars: liveComputed,
+            cfg: config,
+            liveChain: nextChains[expIdx],
+            liveExpiryIso: nextExpiries[expIdx],
+          })
+            .slice()
+            .reverse()
+            .map((t) => todayEntryToAlertOrder(t))
+        );
+        if (autoSynced.length === 0) return;
+        setJournal((prev) => {
+          const manualOrders = prev.filter((o) => !o.orderId.includes('-T'));
+          return [...autoSynced, ...manualOrders].slice(0, 120);
+        });
+      };
+      syncAllScannerJournals();
+
+      // 2. Emit NEW alert ONLY for the currently selected scanner (never mix scanners)
+      if (activeTab === 'screener') {
+        setArmedAlert(null);
+        if (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') {
+          const emaSignalKey = `EMA|${verdict.signalTime}|${verdict.direction}`;
+          if (emaSignalKey !== lastEmaSignalKeyRef.current) {
+            lastEmaSignalKeyRef.current = emaSignalKey;
+            const sigAtm =
+              Math.round(verdict.signalSpot / config.strikeStep) * config.strikeStep;
+            const sigStrike =
+              verdict.direction === 'CE'
+                ? sigAtm + config.strikeOffset * config.strikeStep
+                : sigAtm - config.strikeOffset * config.strikeStep;
+            const sigQuote = nextChains[expIdx]?.[sigStrike];
+            const sigLtp =
+              verdict.direction === 'CE'
+                ? sigQuote?.ceLtp ?? null
+                : sigQuote?.peLtp ?? null;
+
+            triggerAlertOrder(
+              verdict.signalSpot,
+              verdict.signalTime,
+              verdict.direction,
+              verdict.reason,
+              sigLtp,
+              { playChime: !options?.initialLoad },
+              nextExpiries[expIdx]
+            );
+          }
+        }
+      }
+
+      // 3. Emit ARMED & TRIGGERED alerts ONLY when Keltner (50,1) scanner is selected
+      if (activeTab === 'keltner') {
+        if (kcLive.status === 'ARMED' && kcLive.setupTriggerLevel !== null) {
+          const kcAtm =
+            Math.round(kcLive.entrySpot / config.strikeStep) * config.strikeStep;
+          const kcStrk =
+            kcLive.direction === 'CE'
+              ? kcAtm + config.strikeOffset * config.strikeStep
+              : kcAtm - config.strikeOffset * config.strikeStep;
+          const kcQ = nextChains[expIdx]?.[kcStrk];
+          const kcLtpVal =
+            kcLive.direction === 'CE' ? kcQ?.ceLtp ?? null : kcQ?.peLtp ?? null;
+          const kcCon = formatFyersOptionSymbol(
+            kcLive.entrySpot,
+            kcLive.direction,
+            config.strikeStep,
+            config.strikeOffset,
+            config.lotSize,
+            config.lots,
+            config.estimatedAtmPremium,
+            kcLtpVal,
+            expIdx,
+            config.impliedVolatility,
+            nextExpiries[expIdx]
+          );
+          const kcRsk = calculateKeltnerOptionRisk({
+            optionEntry: kcCon.estimatedPremium,
+            entrySpot: kcLive.entrySpot,
+            kcMiddleSpot: kcLive.spotSl,
+            optionType: kcLive.direction,
+            optionDelta: config.optionDelta,
+          });
+          setArmedAlert({
+            scannerName: 'Keltner (50,1)',
+            direction: kcLive.direction,
+            candleTime: kcLive.signalTime,
+            triggerLevel: kcLive.setupTriggerLevel,
+            spotSl: kcLive.spotSl,
+            strikeLabel: kcCon.displayName,
+            ltp: kcCon.estimatedPremium,
+            optionSl: kcRsk.optionSlValue,
+            optionTarget: kcRsk.optionTargetValue,
+            capitalRequired: kcCon.capitalRequired,
+          });
+          const armedKey = `KC-ARMED|${kcLive.signalTime}|${kcLive.direction}`;
+          if (armedKey !== lastKcArmedKeyRef.current) {
+            lastKcArmedKeyRef.current = armedKey;
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(kcLive.direction === 'CE');
+            }
+          }
+        } else {
+          setArmedAlert(null);
+        }
+
+        if (kcLive.status === 'TRIGGERED') {
+          const kcSignalKey = `KC|${kcLive.signalTime}|${kcLive.direction}`;
+          if (kcSignalKey !== lastKcSignalKeyRef.current) {
+            lastKcSignalKeyRef.current = kcSignalKey;
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(kcLive.direction === 'CE');
+            }
+          }
+        }
+      }
+
+      // 4. Emit ARMED & TRIGGERED alerts ONLY when RSI(4)+WMA(21) scanner is selected
+      if (activeTab === 'rsi_wma') {
+        if (rsiLive.status === 'ARMED' && rsiLive.setupTriggerLevel !== null) {
+          const rsiAtm =
+            Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
+          const rsiStrk =
+            rsiLive.direction === 'CE'
+              ? rsiAtm + config.strikeOffset * config.strikeStep
+              : rsiAtm - config.strikeOffset * config.strikeStep;
+          const rsiQ = nextChains[expIdx]?.[rsiStrk];
+          const rsiLtpVal =
+            rsiLive.direction === 'CE' ? rsiQ?.ceLtp ?? null : rsiQ?.peLtp ?? null;
+          const rsiCon = formatFyersOptionSymbol(
+            rsiLive.entrySpot,
+            rsiLive.direction,
+            config.strikeStep,
+            config.strikeOffset,
+            config.lotSize,
+            config.lots,
+            config.estimatedAtmPremium,
+            rsiLtpVal,
+            expIdx,
+            config.impliedVolatility,
+            nextExpiries[expIdx]
+          );
+          const rsiRsk = calculateRsiWmaOptionRisk({
+            optionEntry: rsiCon.estimatedPremium,
+            entrySpot: rsiLive.entrySpot,
+            candleSlSpot: rsiLive.spotSl,
+            optionType: rsiLive.direction,
+            optionDelta: config.optionDelta,
+          });
+          setArmedAlert({
+            scannerName: 'RSI(4)/WMA(21)',
+            direction: rsiLive.direction,
+            candleTime: rsiLive.signalTime,
+            triggerLevel: rsiLive.setupTriggerLevel,
+            spotSl: rsiLive.spotSl,
+            strikeLabel: rsiCon.displayName,
+            ltp: rsiCon.estimatedPremium,
+            optionSl: rsiRsk.optionSlValue,
+            optionTarget: rsiRsk.optionTargetValue,
+            capitalRequired: rsiCon.capitalRequired,
+          });
+          const armedKey = `RSI-ARMED|${rsiLive.signalTime}|${rsiLive.direction}`;
+          if (armedKey !== lastRsiArmedKeyRef.current) {
+            lastRsiArmedKeyRef.current = armedKey;
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(rsiLive.direction === 'CE');
+            }
+          }
+        } else {
+          setArmedAlert(null);
+        }
+
+        if (rsiLive.status === 'TRIGGERED') {
+          const rsiSignalKey = `RSI|${rsiLive.signalTime}|${rsiLive.direction}`;
+          if (rsiSignalKey !== lastRsiSignalKeyRef.current) {
+            lastRsiSignalKeyRef.current = rsiSignalKey;
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(rsiLive.direction === 'CE');
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (!options?.silent) {
+        setSyncNotice(
+          err instanceof Error
+            ? `Live feed note: ${err.message}`
+            : 'Unable to reach live option chain feed.'
+        );
+      }
+    } finally {
+      setSyncingLive(false);
+    }
+  };
+
+  syncFnRef.current = handleSyncLiveMarket;
+
+  useEffect(() => {
+    void syncFnRef.current(DEFAULT_CONFIG.expiryWeekOffset, {
+      silent: true,
+      initialLoad: true,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'screener' || activeTab === 'keltner' || activeTab === 'rsi_wma') {
+      void syncFnRef.current(undefined, { silent: true });
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!isLiveAutoScan) return;
+    const id = setInterval(() => {
+      void syncFnRef.current(undefined, { silent: true });
+    }, 15000);
+    return () => clearInterval(id);
+  }, [isLiveAutoScan]);
+
+  const handleDownloadZip = () => {
+    const blob = createZipBlob(
+      pythonFiles.map((f) => ({
+        name: `nifty50_signal_engine/${f.filename}`,
+        content: f.content,
+      }))
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nifty50_signal_engine.zip';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const todayEntryToAlertOrder = (t: TodayTradeEntry): AlertOrder => ({
+    orderId: `${
+      t.scannerName === 'Keltner (50,1)'
+        ? 'KC'
+        : t.scannerName === 'RSI(4)/WMA(21)'
+          ? 'RSI'
+          : 'EMA'
+    }-T${String(t.tradeNo).padStart(2, '0')}-${t.entryTime.replace(/[^0-9A-Za-z]/g, '')}`,
+    scannerName: t.scannerName,
+    timestamp: t.entryTime,
+    armedTime: t.armedTime,
+    exitTime: t.exitTime,
+    mode: config.executionMode,
+    action: t.isOpen ? 'BUY' : 'EXIT',
+    symbol: t.fyersSymbol,
+    displayName: t.displayName,
+    strike: t.strike,
+    optionType: t.direction,
+    quantity: t.quantity,
+    estPremium: t.optionEntry,
+    currentOptionPrice: t.optionCurrent,
+    optionSlValue: t.optionSlValue,
+    trailingSlOption: t.optionTslValue,
+    highSinceEntry: Number((t.optionEntry + t.peakOptionPts).toFixed(2)),
+    optionTargetValue: t.optionTargetValue,
+    capitalRequired: t.capitalRequired,
+    spotPrice: t.entrySpot,
+    currentSpot: t.currentSpot,
+    exitSpot: t.isOpen ? undefined : t.currentSpot,
+    exitOptionPrice: t.isOpen ? undefined : t.optionCurrent,
+    stopLossSpot: t.spotSl,
+    trailingSlSpot: t.spotSl,
+    targetSpot: t.spotTarget,
+    spotMovedPts: t.spotMovedPts,
+    riskInr: t.riskInr,
+    rewardTargetInr: t.rewardTargetInr,
+    pnlPoints: t.pnlPoints,
+    pnlInr: t.pnlInr,
+    status: t.status,
+    logicReason: t.reason,
+  });
+
+  const handleSyncScannerTradesToJournal = (
+    targetScanner: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)',
+    entries: TodayTradeEntry[]
+  ) => {
+    const mapped = entries
+      .slice()
+      .reverse()
+      .map((t) => todayEntryToAlertOrder(t));
+    setJournal((prev) => {
+      const otherOrders = prev.filter(
+        (o) =>
+          (o.scannerName ?? 'EMA+ST') !== targetScanner ||
+          !o.orderId.includes('-T')
+      );
+      return [...mapped, ...otherOrders].slice(0, 80);
+    });
+    setJournalTab(targetScanner);
+  };
+
+  const handleExportJournalCsv = () => {
+    const activeOrders = journal.filter(
+      (o) => (o.scannerName ?? 'EMA+ST') === journalTab
+    );
+    const headers = [
+      'OrderID',
+      'Scanner',
+      'ArmedTime',
+      'EntryTime',
+      'ExitTime',
+      'Mode',
+      'Action',
+      'Symbol',
+      'Strike',
+      'Type',
+      'Qty',
+      'OptionEntry',
+      'OptionCurrentOrExit',
+      'OptionInitialSL',
+      'OptionTrailingSL',
+      'OptionTarget',
+      'CapitalRequiredINR',
+      'EntrySpot',
+      'CurrentOrExitSpot',
+      'SpotMovedPts',
+      'RiskINR',
+      'TargetRewardINR',
+      'PnLOptionPoints',
+      'PnLINR',
+      'Status',
+      'LogicReason',
+    ];
+    const rows = activeOrders.map((j) =>
+      [
+        j.orderId,
+        j.scannerName ?? 'EMA+ST',
+        `"${j.armedTime ?? j.timestamp}"`,
+        `"${j.timestamp}"`,
+        `"${j.exitTime ?? (j.action === 'BUY' ? 'Open' : '')}"`,
+        j.mode,
+        j.action,
+        j.symbol,
+        j.strike,
+        j.optionType,
+        j.quantity,
+        j.estPremium,
+        j.currentOptionPrice ?? j.exitOptionPrice ?? j.estPremium,
+        j.optionSlValue,
+        j.trailingSlOption,
+        j.optionTargetValue,
+        j.capitalRequired,
+        j.spotPrice,
+        j.currentSpot ?? j.exitSpot ?? j.spotPrice,
+        j.spotMovedPts ?? 0,
+        j.riskInr ?? 0,
+        j.rewardTargetInr ?? 0,
+        j.pnlPoints,
+        j.pnlInr,
+        j.status,
+        `"${j.logicReason}"`,
+      ].join(',')
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${journalTab.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase()}_journal.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const triggerAlertOrder = (
+    barClose: number,
+    barTime: string,
+    dir: 'CE' | 'PE',
+    logicReason: string,
+    ltpOverrideVal?: number | null,
+    opts?: { playChime?: boolean },
+    liveExpiryIsoOverride?: string | null
+  ) => {
+    const atm = Math.round(barClose / config.strikeStep) * config.strikeStep;
+    const strike =
+      dir === 'CE'
+        ? atm + config.strikeOffset * config.strikeStep
+        : atm - config.strikeOffset * config.strikeStep;
+    const chainQuote = liveChainByWeek[config.expiryWeekOffset]?.[strike];
+    const chainLtp =
+      dir === 'CE' ? chainQuote?.ceLtp ?? null : chainQuote?.peLtp ?? null;
+    const resolvedLtp =
+      ltpOverrideVal !== undefined ? ltpOverrideVal : chainLtp;
+
+    const contract = formatFyersOptionSymbol(
+      barClose,
+      dir,
+      config.strikeStep,
+      config.strikeOffset,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      resolvedLtp,
+      config.expiryWeekOffset,
+      config.impliedVolatility,
+      liveExpiryIsoOverride ?? liveExpiryByWeek[config.expiryWeekOffset]
+    );
+    const optLvls = calculateOptionLevels(
+      contract.estimatedPremium,
+      config.stopLossPoints,
+      config.targetPoints
+    );
+    const spotMoveSl = config.stopLossPoints / Math.max(0.2, config.optionDelta);
+    const spotMoveTgt = config.targetPoints / Math.max(0.2, config.optionDelta);
+    const slSpot =
+      dir === 'CE'
+        ? Number((barClose - spotMoveSl).toFixed(2))
+        : Number((barClose + spotMoveSl).toFixed(2));
+    const tgtSpot =
+      dir === 'CE'
+        ? Number((barClose + spotMoveTgt).toFixed(2))
+        : Number((barClose - spotMoveTgt).toFixed(2));
+
+    const newOrder: AlertOrder = {
+      orderId: `${config.executionMode === 'FYERS' ? 'FYR' : 'ALT'}-${Date.now().toString().slice(-6)}`,
+      scannerName: 'EMA+ST',
+      timestamp: barTime,
+      mode: config.executionMode,
+      action: 'BUY',
+      symbol: contract.symbol,
+      displayName: contract.displayName,
+      strike: contract.strike,
+      optionType: dir,
+      quantity: contract.quantity,
+      estPremium: contract.estimatedPremium,
+      optionSlValue: optLvls.optionSlValue,
+      trailingSlOption: optLvls.optionSlValue,
+      highSinceEntry: contract.estimatedPremium,
+      optionTargetValue: optLvls.optionTargetValue,
+      capitalRequired: contract.capitalRequired,
+      spotPrice: barClose,
+      stopLossSpot: slSpot,
+      trailingSlSpot: slSpot,
+      targetSpot: tgtSpot,
+      pnlPoints: 0,
+      pnlInr: 0,
+      status: 'OPEN_ALERT',
+      logicReason,
+    };
+
+    setLiveAlert(newOrder);
+    if (soundEnabled && opts?.playChime !== false) playAlertChime(dir === 'CE');
+    setJournal((prev) => [newOrder, ...prev].slice(0, 40));
+  };
+
+  const handleResetSimulation = () => {
+    setSyncNotice(null);
+    setArmedAlert(null);
+    lastEmaSignalKeyRef.current = '';
+    lastKcSignalKeyRef.current = '';
+    lastRsiSignalKeyRef.current = '';
+    lastKcArmedKeyRef.current = '';
+    lastRsiArmedKeyRef.current = '';
+    void handleSyncLiveMarket(config.expiryWeekOffset);
+  };
+
+  const handleCheckFromDayFirstCandle = () => {
+    const scan = scanDayFromFirstCandle(candles, config);
+    const triggered = scan.dayBars.filter((b) => b.bullTrigger || b.bearTrigger);
+    if (triggered.length === 0) {
+      const bar = scan.latestBar;
+      const dir: 'CE' | 'PE' = bar.bearAligned ? 'PE' : 'CE';
+      triggerAlertOrder(bar.close, bar.time, dir, bar.triggerReason);
+      return;
+    }
+    for (const bar of triggered) {
+      const dir: 'CE' | 'PE' = bar.bullTrigger ? 'CE' : 'PE';
+      triggerAlertOrder(bar.close, bar.time, dir, bar.triggerReason);
+    }
+  };
+
+  const breadcrumbLabel =
+    NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Live Screener';
+
+  const activeJournalOrders = useMemo(
+    () => journal.filter((o) => (o.scannerName ?? 'EMA+ST') === journalTab),
+    [journal, journalTab]
+  );
+
+  const journalCounts = useMemo(() => {
+    return {
+      rsi: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'RSI(4)/WMA(21)').length,
+      kc: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'Keltner (50,1)').length,
+      ema: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'EMA+ST').length,
+    };
+  }, [journal]);
+
+  const journalStats = useMemo(() => {
+    const totalPts = activeJournalOrders.reduce((s, o) => s + o.pnlPoints, 0);
+    const totalInr = activeJournalOrders.reduce((s, o) => s + o.pnlInr, 0);
+    const wins = activeJournalOrders.filter((o) => o.pnlPoints > 0).length;
+    const totalRiskInr = activeJournalOrders.reduce(
+      (s, o) =>
+        s +
+        (o.riskInr ??
+          Math.max(0, (o.estPremium - o.optionSlValue) * o.quantity)),
+      0
+    );
+    const totalRewardTargetInr = activeJournalOrders.reduce(
+      (s, o) =>
+        s +
+        (o.rewardTargetInr ??
+          Math.max(0, (o.optionTargetValue - o.estPremium) * o.quantity)),
+      0
+    );
+    const rrRatio = totalRiskInr > 0 ? totalInr / totalRiskInr : 0;
+    return {
+      totalPts,
+      totalInr,
+      wins,
+      count: activeJournalOrders.length,
+      totalRiskInr,
+      totalRewardTargetInr,
+      rrRatio,
+    };
+  }, [activeJournalOrders]);
+
+  const todayDisplayDate = new Date().toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const tslGain =
+    liveAlert && liveAlert.optionType === activeSide
+      ? Math.max(0, liveAlert.trailingSlOption - liveAlert.optionSlValue)
+      : 0;
+  const activeTrailingSlDisplay = Number(
+    (optionLevels.optionSlValue + tslGain).toFixed(2)
+  );
+
+  const chartSwitcher = (
+    <div className="inline-flex items-center p-0.5 bg-slate-200/80 rounded-lg">
+      <button
+        type="button"
+        onClick={() => setChartView('both')}
+        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+          chartView === 'both'
+            ? 'bg-white text-slate-900 shadow-sm'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        Spot + Option
+      </button>
+      <button
+        type="button"
+        onClick={() => setChartView('option')}
+        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+          chartView === 'option'
+            ? 'bg-white text-blue-700 shadow-sm'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        Option ({atmContract.strike} {activeSide})
+      </button>
+      <button
+        type="button"
+        onClick={() => setChartView('spot')}
+        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+          chartView === 'spot'
+            ? 'bg-white text-slate-900 shadow-sm'
+            : 'text-slate-600 hover:text-slate-900'
+        }`}
+      >
+        Spot
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/40 z-40 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Left Sidebar (256px) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
+          <span className="font-display font-bold text-base tracking-tight text-slate-900 whitespace-nowrap">
+            NIFTY50 Screener
+          </span>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
+          <p className="font-medium text-slate-800">Today · {todayDisplayDate}</p>
+          <p>Lot Size: {config.lotSize} × {config.lots} ({atmContract.quantity} Qty)</p>
+          <p className="font-mono tabular-nums text-slate-600">
+            Opt SL -{config.stopLossPoints}p · Step +{config.trailStepPoints}p · Tgt +{config.targetPoints}p
+          </p>
+          <p className="font-mono tabular-nums text-slate-900 font-semibold">
+            Cap Req ₹{atmContract.capitalRequired.toLocaleString('en-IN')}
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Header */}
+        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-md"
+              aria-label="Open navigation"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">
+                NIFTY50 · Lot {config.lotSize} · {config.entryStartHhmm}–{config.entryEndHhmm} IST
+              </span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <h1 className="font-semibold text-slate-900 truncate">{breadcrumbLabel}</h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden md:inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setActiveTab('screener')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'screener'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                EMA 9/21 + ST
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('keltner')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'keltner'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Keltner (50,1)
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('rsi_wma')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'rsi_wma'
+                    ? 'bg-white text-violet-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                RSI(4)/WMA(21)
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDownloadZip}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Python Zip</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Viewport Body */}
+        <main className="flex-1 p-4 sm:p-5 max-w-7xl w-full mx-auto space-y-4">
+          {(activeTab === 'screener' || activeTab === 'keltner' || activeTab === 'rsi_wma') && (
+            <section className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isLiveAutoScan && liveFeedActive
+                          ? 'bg-emerald-500 animate-pulse'
+                          : syncingLive
+                            ? 'bg-amber-500 animate-pulse'
+                            : 'bg-slate-400'
+                      }`}
+                    />
+                    <span>
+                      {isLiveAutoScan ? 'LIVE NSE AUTO-SCANNER (15s)' : 'LIVE SCANNER PAUSED'}
+                    </span>
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-600">
+                    Spot ₹{latestBar.close.toFixed(2)}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {lastSyncedIst ? `Last Sync: ${lastSyncedIst}` : 'Syncing live NSE feed...'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsLiveAutoScan((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      isLiveAutoScan
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    {isLiveAutoScan ? (
+                      <>
+                        <Pause className="w-3 h-3" />
+                        <span>Live Auto-Scan: ON</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3" />
+                        <span>Resume 15s Scan</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncLiveMarket()}
+                    disabled={syncingLive}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingLive ? 'animate-spin' : ''}`} />
+                    <span>{syncingLive ? 'Scanning...' : 'Scan Now'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {activeTab === 'screener' ? (
+                <div
+                  className={`rounded-lg border p-3 text-left ${
+                    emaVerdict.status === 'BUY_CE'
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : emaVerdict.status === 'BUY_PE'
+                        ? 'bg-red-50/70 border-red-300'
+                        : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Selected Scanner · EMA 9/21 + Dual SuperTrend (21,1 &amp; 14,2)
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                        emaVerdict.status === 'BUY_CE'
+                          ? 'bg-emerald-700 text-white'
+                          : emaVerdict.status === 'BUY_PE'
+                            ? 'bg-red-700 text-white'
+                            : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {emaVerdict.status === 'BUY_CE'
+                        ? `BUY ${atmContract.strike} CE`
+                        : emaVerdict.status === 'BUY_PE'
+                          ? `BUY ${atmContract.strike} PE`
+                          : 'WAIT · NO SIGNAL'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                      {atmContract.displayName} · LTP ₹{atmContract.estimatedPremium.toFixed(2)} · Cap ₹
+                      {atmContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
+                      {optionLevels.optionSlValue.toFixed(2)} · Tgt ₹
+                      {optionLevels.optionTargetValue.toFixed(2)}
+                    </p>
+                    <CopyStrikeButton copyText={atmContract.displayName} />
+                  </div>
+                  <p className="text-[11px] text-slate-600 truncate mt-1">
+                    {emaVerdict.signalTime} · {emaVerdict.reason}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-700 mt-1">
+                    {emaVerdict.status === 'WAIT'
+                      ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
+                      : `Rule: Triggered at ${emaVerdict.signalTime}. If already entered on ALERT, HOLD until SL (-40p), Target (+120p), or ST(21,1) reversal.`}
+                  </p>
+                </div>
+              ) : activeTab === 'keltner' ? (
+                <div
+                  className={`rounded-lg border p-3 text-left ${
+                    kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
+                        ? 'bg-red-50/70 border-red-300'
+                        : kcScan.status === 'ARMED'
+                          ? 'bg-blue-50/70 border-blue-300'
+                          : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Selected Scanner · Keltner ({config.kcPeriod},{config.kcMult}) + Volume
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                        kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
+                          ? 'bg-emerald-700 text-white'
+                          : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
+                            ? 'bg-red-700 text-white'
+                            : kcScan.status === 'ARMED'
+                              ? 'bg-blue-700 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {kcScan.status === 'TRIGGERED'
+                        ? `BUY ${kcContract.strike} ${kcScan.direction}`
+                        : kcScan.status === 'ARMED'
+                          ? `ARMED ${kcContract.strike} ${kcScan.direction}`
+                          : 'WAIT · INSIDE KC'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                      {kcContract.displayName} · LTP ₹{kcContract.estimatedPremium.toFixed(2)} · Cap ₹
+                      {kcContract.capitalRequired.toLocaleString('en-IN')} · SL(KC Mid) ₹
+                      {kcVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+                      {kcVerdictRisk.optionTargetValue.toFixed(2)}
+                    </p>
+                    <CopyStrikeButton copyText={kcContract.displayName} />
+                  </div>
+                  <p className="text-[11px] text-slate-600 truncate mt-1">
+                    {kcScan.signalTime} · {kcScan.reason}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-700 mt-1">
+                    {kcScan.status === 'ARMED'
+                      ? `Rule: ARMED = Closed outside KC with volume. Enter ${kcScan.direction} ONLY if next candle breaks ${kcScan.direction === 'CE' ? 'High >' : 'Low <'} ${kcScan.setupTriggerLevel?.toFixed(1)}.`
+                      : kcScan.status === 'TRIGGERED'
+                        ? `Rule: Breakout confirmed at ${kcScan.signalTime}. Trail SL at KC Middle Band (${kcScan.spotSl.toFixed(1)}) for 1:2 target.`
+                        : 'Rule: WAIT = Price inside Keltner Channel or low volume. Do NOT enter yet.'}
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className={`rounded-lg border p-3 text-left ${
+                    rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
+                        ? 'bg-red-50/70 border-red-300'
+                        : rsiScan.status === 'ARMED'
+                          ? 'bg-blue-50/70 border-blue-300'
+                          : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Selected Scanner · RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator (15m)
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                        rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
+                          ? 'bg-emerald-700 text-white'
+                          : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
+                            ? 'bg-red-700 text-white'
+                            : rsiScan.status === 'ARMED'
+                              ? 'bg-blue-700 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {rsiScan.status === 'TRIGGERED'
+                        ? `BUY ${rsiContract.strike} ${rsiScan.direction}`
+                        : rsiScan.status === 'ARMED'
+                          ? `ARMED ${rsiContract.strike} ${rsiScan.direction}`
+                          : 'WAIT · NO CROSS'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                      {rsiContract.displayName} · LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
+                      {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL(Candle {rsiScan.direction === 'CE' ? 'Low' : 'High'} {rsiScan.spotSl.toFixed(1)}) ₹
+                      {rsiVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+                      {rsiVerdictRisk.optionTargetValue.toFixed(2)}
+                    </p>
+                    <CopyStrikeButton copyText={rsiContract.displayName} />
+                  </div>
+                  <p className="text-[11px] text-slate-600 truncate mt-1">
+                    {rsiScan.signalTime} · {rsiScan.reason}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-700 mt-1">
+                    {rsiScan.status === 'ARMED'
+                      ? `Rule: ARMED = RSI(${config.rsiPeriod}) crossed WMA(${config.rsiWmaPeriod}). Enter ${rsiScan.direction} ONLY if price breaks ${rsiScan.direction === 'CE' ? 'High >' : 'Low <'} ${rsiScan.setupTriggerLevel?.toFixed(1)}; SL = same crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}).`
+                      : rsiScan.status === 'TRIGGERED'
+                        ? `Rule: Crossover candle breakout triggered at ${rsiScan.signalTime}. SL at crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}) for 1:2 target.`
+                        : `Rule: WAIT = Awaiting fresh RSI(${config.rsiPeriod}) / WMA(${config.rsiWmaPeriod}) crossover on 15m chart.`}
+                  </p>
+                </div>
+              )}
+
+              {armedAlert && (
+                <div className="rounded-lg border border-blue-300 bg-blue-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <BellRing className="w-4 h-4 text-blue-700 shrink-0 animate-pulse" />
+                    <span className="font-bold text-blue-950">
+                      ARMED CANDLE ALERT ({armedAlert.scannerName} · {armedAlert.candleTime}):
+                    </span>
+                    <span className="text-blue-900">
+                      Take <strong>{armedAlert.strikeLabel}</strong> when Spot breaks{' '}
+                      <strong className="font-mono">
+                        {armedAlert.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
+                        {armedAlert.triggerLevel.toFixed(1)}
+                      </strong>
+                    </span>
+                    <CopyStrikeButton copyText={armedAlert.strikeLabel} />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[11px]">
+                    <span>LTP ₹{armedAlert.ltp.toFixed(2)}</span>
+                    <span>Cap ₹{armedAlert.capitalRequired.toLocaleString('en-IN')}</span>
+                    <span className="text-red-700 font-semibold">
+                      SL ₹{armedAlert.optionSl.toFixed(2)} (Spot {armedAlert.spotSl.toFixed(1)})
+                    </span>
+                    <span className="text-emerald-700 font-semibold">
+                      1:2 Tgt ₹{armedAlert.optionTarget.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'screener' && (
+            <>
+              {/* 1. TOP: Today's Trading Day Timeline (From 09:15 Candle) */}
+              <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Today&apos;s Trading Day Timeline (From 09:15 Candle · {todayScan.dayPrefix})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      {todayScan.dayBars.length} candles scanned · <span className="font-semibold text-emerald-700">ALERT</span> = Fresh Entry Trigger · <span className="font-semibold text-slate-700">HOLD</span> = Trend Active (Keep Entry) · WAIT = No Alignment
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCheckFromDayFirstCandle}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <BellRing className="w-3.5 h-3.5" />
+                      <span>Check 09:15 Signal</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSyncLiveMarket()}
+                      disabled={syncingLive}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
+                      <span>{syncingLive ? 'Syncing...' : 'Sync Live Market'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-[260px] overflow-y-auto divide-y divide-slate-100 text-xs">
+                  {todayScan.dayBars
+                    .slice()
+                    .reverse()
+                    .map((b) => {
+                      const isTrig = b.bullTrigger || b.bearTrigger;
+                      const rowSide: 'CE' | 'PE' = b.bullTrigger ? 'CE' : 'PE';
+                      const rowAtm = Math.round(b.close / config.strikeStep) * config.strikeStep;
+                      const rowStrike =
+                        rowSide === 'CE'
+                          ? rowAtm + config.strikeOffset * config.strikeStep
+                          : rowAtm - config.strikeOffset * config.strikeStep;
+                      const rowQuote = liveChainByWeek[config.expiryWeekOffset]?.[rowStrike];
+                      const rowChainLtp =
+                        rowSide === 'CE' ? rowQuote?.ceLtp ?? null : rowQuote?.peLtp ?? null;
+                      const rowContract = isTrig
+                        ? formatFyersOptionSymbol(
+                            b.close,
+                            rowSide,
+                            config.strikeStep,
+                            config.strikeOffset,
+                            config.lotSize,
+                            config.lots,
+                            config.estimatedAtmPremium,
+                            rowChainLtp,
+                            config.expiryWeekOffset,
+                            config.impliedVolatility,
+                            liveExpiryByWeek[config.expiryWeekOffset]
+                          )
+                        : null;
+                      const rowLevels = rowContract
+                        ? calculateOptionLevels(
+                            rowContract.estimatedPremium,
+                            config.stopLossPoints,
+                            config.targetPoints
+                          )
+                        : null;
+
+                      return (
+                        <div
+                          key={b.time}
+                          className={`px-4 py-2 flex items-center justify-between gap-3 ${
+                            isTrig ? 'bg-blue-50/60' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 font-mono tabular-nums">
+                              <span className="font-semibold text-slate-900">{b.time}</span>
+                              <span className="text-slate-500">Spot {b.close.toFixed(1)}</span>
+                              {b.isDayFirstCandle && (
+                                <span className="text-blue-700 font-semibold">
+                                  1st Candle
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-slate-600 truncate mt-0.5">{b.triggerReason}</p>
+                            {rowContract && rowLevels && (
+                              <p className="font-mono tabular-nums text-[11px] text-slate-700 mt-0.5">
+                                {rowStrike} {rowSide} · Entry ₹{rowContract.estimatedPremium.toFixed(2)} ·{' '}
+                                <span className="text-red-700 font-semibold">
+                                  SL ₹{rowLevels.optionSlValue.toFixed(2)}
+                                </span>{' '}
+                                ·{' '}
+                                <span className="text-emerald-700 font-semibold">
+                                  Tgt ₹{rowLevels.optionTargetValue.toFixed(2)}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono font-bold shrink-0 ${
+                              b.bullTrigger
+                                ? 'text-emerald-700'
+                                : b.bearTrigger
+                                  ? 'text-red-700'
+                                  : b.bullAligned
+                                    ? 'text-emerald-600'
+                                    : b.bearAligned
+                                      ? 'text-red-600'
+                                      : 'text-slate-400'
+                            }`}
+                          >
+                            {b.bullTrigger
+                              ? 'ALERT CE'
+                              : b.bearTrigger
+                                ? 'ALERT PE'
+                                : b.bullAligned
+                                  ? 'HOLD CE'
+                                  : b.bearAligned
+                                    ? 'HOLD PE'
+                                    : 'WAIT'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </section>
+
+              {/* 2. Option Strike Information (Read-Only Live Option Chain + Aligned Current & Next Expiry) */}
+              <section
+                className={`rounded-xl border p-4 space-y-3.5 ${
+                  activeSide === 'CE'
+                    ? 'bg-emerald-50/70 border-emerald-300'
+                    : 'bg-red-50/70 border-red-300'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-medium text-slate-600">
+                      Option Strike Information · Live Scanner{' '}
+                      <span className="font-mono font-bold text-slate-900">
+                        {emaVerdict.status === 'WAIT'
+                          ? `WAIT (${latestBar.time})`
+                          : `${emaVerdict.status.replace('_', ' ')} (${emaVerdict.signalTime})`}
+                      </span>
+                      <span className="mx-1.5 text-slate-400">·</span>
+                      <span className="text-slate-700">{emaVerdict.reason}</span>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <h2
+                        className={`text-xl sm:text-2xl font-extrabold tracking-tight ${
+                          emaVerdict.status === 'WAIT'
+                            ? 'text-slate-900'
+                            : activeSide === 'CE'
+                              ? 'text-emerald-900'
+                              : 'text-red-900'
+                        }`}
+                      >
+                        {emaVerdict.status === 'WAIT'
+                          ? `WATCH ${atmContract.displayName}`
+                          : `BUY ${atmContract.displayName}`}{' '}
+                        · {atmContract.expiryInfo.expiryLabel} ({atmContract.expiryInfo.dteLabel})
+                      </h2>
+                      <CopyStrikeButton
+                        copyText={atmContract.displayName}
+                        label={`Copy ${atmContract.displayName}`}
+                        variant="dark"
+                        size="sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* One-Click Copy Strike & Broker Symbol */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyBrokerText('strike', atmContract.displayName)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedType === 'strike' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedType === 'strike'
+                          ? `Copied ${atmContract.displayName}!`
+                          : `Copy Strike: ${atmContract.displayName}`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyBrokerText('symbol', atmContract.symbol)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-mono font-bold text-blue-900 bg-white border border-blue-300 rounded-lg hover:bg-blue-50 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedType === 'symbol' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedType === 'symbol' ? 'Copied Symbol!' : atmContract.symbol}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Aligned Current Expiry & Next Expiry Selector */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfig((c) => ({ ...c, expiryWeekOffset: 0 }));
+                      if (!liveChainByWeek[0]) {
+                        void handleSyncLiveMarket(0);
+                      }
+                    }}
+                    className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      config.expiryWeekOffset === 0
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <p
+                        className={`text-[11px] font-semibold uppercase tracking-wide ${
+                          config.expiryWeekOffset === 0 ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        Current Weekly Expiry
+                      </p>
+                      <p className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                        {currentWeekPreview.expiryInfo.expiryLabel} · {currentWeekPreview.expiryInfo.dteLabel}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <p className="text-sm font-extrabold">
+                        ₹{currentWeekPreview.estimatedPremium.toFixed(2)}
+                      </p>
+                      <p
+                        className={`text-[11px] ${
+                          config.expiryWeekOffset === 0 ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {currentWeekPreview.strike} {activeSide}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfig((c) => ({ ...c, expiryWeekOffset: 1 }));
+                      if (!liveChainByWeek[1]) {
+                        void handleSyncLiveMarket(1);
+                      }
+                    }}
+                    className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      config.expiryWeekOffset === 1
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div>
+                      <p
+                        className={`text-[11px] font-semibold uppercase tracking-wide ${
+                          config.expiryWeekOffset === 1 ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        Next Weekly Expiry
+                      </p>
+                      <p className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                        {nextWeekPreview.expiryInfo.expiryLabel} · {nextWeekPreview.expiryInfo.dteLabel}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <p className="text-sm font-extrabold">
+                        ₹{nextWeekPreview.estimatedPremium.toFixed(2)}
+                      </p>
+                      <p
+                        className={`text-[11px] ${
+                          config.expiryWeekOffset === 1 ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {nextWeekPreview.strike} {activeSide}
+                      </p>
+                    </div>
+                  </button>
+                </div>
+
+                {syncNotice && (
+                  <p className="text-xs font-medium text-slate-700 bg-white/80 border border-slate-200 rounded-md px-3 py-1.5">
+                    {syncNotice}
+                  </p>
+                )}
+
+                {/* Read-Only KPI Cards Derived Strictly from Live Option Chain */}
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div className="bg-white border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs font-medium text-slate-500">ATM Strike Price</p>
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700">
+                        {atmContract.strike} {activeSide}
+                      </p>
+                      <CopyStrikeButton copyText={atmContract.displayName} />
+                    </div>
+                    <p className="text-xs font-mono text-slate-600">
+                      {atmContract.expiryInfo.expiryLabel} · Spot {spotTradeLevels.entryPrice.toFixed(2)}
+                    </p>
+                  </div>
+
+                  <div className="bg-white border border-blue-200 rounded-lg p-3">
+                    <p className="text-xs font-medium text-slate-500">
+                      Option Chain LTP (Live)
+                    </p>
+                    <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+                      ₹{atmContract.estimatedPremium.toFixed(2)}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {liveMatchedLtp
+                        ? `Live NSE Chain · ${atmContract.expiryInfo.expiryLabel}`
+                        : liveFeedActive
+                          ? 'Weekly BS Fallback'
+                          : 'Syncing live option chain...'}
+                    </p>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs font-medium text-slate-500">Capital Required</p>
+                    <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+                      ₹{atmContract.capitalRequired.toLocaleString('en-IN')}
+                    </p>
+                    <p className="text-xs font-mono text-slate-600">
+                      {atmContract.quantity} Qty (Lot {config.lotSize})
+                    </p>
+                  </div>
+
+                  <div className="bg-white border border-red-200 rounded-lg p-3">
+                    <p className="text-xs font-semibold text-red-700">
+                      SL Value (-{config.stopLossPoints}p)
+                    </p>
+                    <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
+                      ₹{optionLevels.optionSlValue.toFixed(2)}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-600">
+                      Max Risk -₹{Math.round(Math.max(0, atmContract.estimatedPremium - optionLevels.optionSlValue) * atmContract.quantity).toLocaleString('en-IN')} · Spot SL {spotTradeLevels.slPrice.toFixed(1)}
+                    </p>
+                    {activeTrailingSlDisplay > optionLevels.optionSlValue && (
+                      <p className="text-[11px] font-mono font-semibold text-amber-700">
+                        Active TSL: ₹{activeTrailingSlDisplay.toFixed(2)}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="bg-white border border-emerald-200 rounded-lg p-3">
+                    <p className="text-xs font-semibold text-emerald-700">
+                      Target Value (+{config.targetPoints}p)
+                    </p>
+                    <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
+                      ₹{optionLevels.optionTargetValue.toFixed(2)}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-600">
+                      Target Gain +₹{Math.round(config.targetPoints * atmContract.quantity).toLocaleString('en-IN')} · Spot Tgt {spotTradeLevels.targetPrice.toFixed(1)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Live Option Chain Snapshot Strip (ATM ± 100 strikes, Read-Only) */}
+                {liveChainByWeek[config.expiryWeekOffset] && (
+                  <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-800">
+                        Live Option Chain · {atmContract.expiryInfo.expiryLabel}
+                      </span>
+                      <span className="font-mono text-slate-500">
+                        Spot {spotTradeLevels.entryPrice.toFixed(2)} · Read-Only Exchange Feed
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs font-mono tabular-nums text-center border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500 bg-slate-50/50">
+                            <th className="py-1.5 px-3 text-right">Call (CE) LTP</th>
+                            <th className="py-1.5 px-3">Strike</th>
+                            <th className="py-1.5 px-3 text-left">Put (PE) LTP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {[-100, -50, 0, 50, 100].map((diff) => {
+                            const rowStrike = signalAtm + diff;
+                            const q = liveChainByWeek[config.expiryWeekOffset]?.[rowStrike];
+                            const isTarget = rowStrike === atmContract.strike;
+                            return (
+                              <tr
+                                key={rowStrike}
+                                className={isTarget ? 'bg-blue-50/70 font-bold' : ''}
+                              >
+                                <td
+                                  className={`py-1.5 px-3 text-right ${
+                                    isTarget && activeSide === 'CE'
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  {q?.ceLtp != null ? `₹${q.ceLtp.toFixed(2)}` : '—'}
+                                </td>
+                                <td className="py-1.5 px-3 text-slate-900">
+                                  {rowStrike}
+                                  {diff === 0 ? ' (ATM)' : ''}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-3 text-left ${
+                                    isTarget && activeSide === 'PE'
+                                      ? 'text-red-700'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
+                                  {q?.peLtp != null ? `₹${q.peLtp.toFixed(2)}` : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Today's Entries, Dynamic TSL & Live P&L Status */}
+              <TodayTradesPnLCard
+                scannerName="EMA+ST"
+                trades={emaTodayTrades}
+                onSyncToJournal={() =>
+                  handleSyncScannerTradesToJournal('EMA+ST', emaTodayTrades)
+                }
+                onOpenSeparateJournal={() => {
+                  setJournalTab('EMA+ST');
+                  setActiveTab('journal');
+                }}
+              />
+
+              {/* 3. Compact Live Scanner Controls */}
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsLiveAutoScan((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      isLiveAutoScan
+                        ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {isLiveAutoScan ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Live Scan ON (15s)</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Start Live Scan</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetSimulation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Re-Sync Live</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSoundEnabled((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  title="Toggle alert chime"
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5 text-blue-600" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                  <span>{soundEnabled ? 'Chime' : 'Muted'}</span>
+                </button>
+              </div>
+
+              {/* 4. 3-TAB DESKTOP CHART VIEW (Spot + Option | Option | Spot) */}
+              <div className="space-y-3">
+                <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-900">Chart View:</span>
+                    {chartSwitcher}
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-slate-500">
+                    Spot {latestBar.close.toFixed(1)} · {atmContract.displayName} ₹
+                    {atmContract.estimatedPremium.toFixed(2)}
+                  </span>
+                </div>
+
+                {chartView === 'both' && (
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                    <CandlestickChart
+                      bars={computedBars}
+                      tradeLevels={spotTradeLevels}
+                      optionSummary={{
+                        strikeLabel: atmContract.displayName,
+                        entryPremium: atmContract.estimatedPremium,
+                        slValue: optionLevels.optionSlValue,
+                        trailingSlValue: activeTrailingSlDisplay,
+                        targetValue: optionLevels.optionTargetValue,
+                        capitalRequired: atmContract.capitalRequired,
+                      }}
+                      title="NIFTY50 Spot (15m)"
+                    />
+                    <OptionStrikeChart
+                      bars={optionBars}
+                      strikeLabel={atmContract.displayName}
+                      fyersSymbol={atmContract.symbol}
+                      optionType={activeSide}
+                      entryPremium={atmContract.estimatedPremium}
+                      slPremium={optionLevels.optionSlValue}
+                      trailingSlPremium={activeTrailingSlDisplay}
+                      targetPremium={optionLevels.optionTargetValue}
+                      capitalRequired={atmContract.capitalRequired}
+                      expiryBadge={`${atmContract.expiryInfo.expiryLabel} · ${atmContract.expiryInfo.dteLabel}`}
+                      rsiPeriod={config.rsiPeriod}
+                      rsiWmaPeriod={config.rsiWmaPeriod}
+                    />
+                  </div>
+                )}
+
+                {chartView === 'option' && (
+                  <OptionStrikeChart
+                    bars={optionBars}
+                    strikeLabel={atmContract.displayName}
+                    fyersSymbol={atmContract.symbol}
+                    optionType={activeSide}
+                    entryPremium={atmContract.estimatedPremium}
+                    slPremium={optionLevels.optionSlValue}
+                    trailingSlPremium={activeTrailingSlDisplay}
+                    targetPremium={optionLevels.optionTargetValue}
+                    capitalRequired={atmContract.capitalRequired}
+                    expiryBadge={`${atmContract.expiryInfo.expiryLabel} · ${atmContract.expiryInfo.dteLabel}`}
+                    rsiPeriod={config.rsiPeriod}
+                    rsiWmaPeriod={config.rsiWmaPeriod}
+                  />
+                )}
+
+                {chartView === 'spot' && (
+                  <CandlestickChart
+                    bars={computedBars}
+                    tradeLevels={spotTradeLevels}
+                    optionSummary={{
+                      strikeLabel: atmContract.displayName,
+                      entryPremium: atmContract.estimatedPremium,
+                      slValue: optionLevels.optionSlValue,
+                      trailingSlValue: activeTrailingSlDisplay,
+                      targetValue: optionLevels.optionTargetValue,
+                      capitalRequired: atmContract.capitalRequired,
+                    }}
+                    title="NIFTY50 Spot (15m)"
+                  />
+                )}
+              </div>
+
+              {/* 5. Alert Logic Breakdown */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Alert Logic Breakdown
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      EMA 9/21 Crossover + Dual SuperTrend (21,1 &amp; 14,2)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerAlertOrder(
+                        latestBar.close,
+                        latestBar.time,
+                        activeSide,
+                        latestBar.triggerReason
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
+                    <span>Fire Alert</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {checklist.map((item) => {
+                    const stateLabel = item.bullish
+                      ? 'GREEN / BULL'
+                      : item.bearish
+                        ? 'RED / BEAR'
+                        : 'NEUTRAL';
+                    const stateColor = item.bullish
+                      ? 'text-emerald-700'
+                      : item.bearish
+                        ? 'text-red-700'
+                        : 'text-slate-500';
+
+                    return (
+                      <div
+                        key={item.label}
+                        className="px-4 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-900 truncate">
+                            {item.label}
+                          </p>
+                          <p className="text-xs font-mono tabular-nums text-slate-500 truncate">
+                            {item.valueText}
+                          </p>
+                        </div>
+                        <span
+                          className={`text-xs font-mono font-semibold shrink-0 ${stateColor}`}
+                        >
+                          {stateLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'keltner' && (
+            <KeltnerScannerView
+              bars={computedBars}
+              config={config}
+              onChangeConfig={setConfig}
+              liveChainByWeek={liveChainByWeek}
+              liveExpiryByWeek={liveExpiryByWeek}
+              liveFeedActive={liveFeedActive}
+              syncingLive={syncingLive}
+              onSyncLiveMarket={(weekOffsetOverride) => {
+                void handleSyncLiveMarket(weekOffsetOverride);
+              }}
+              onLogKeltnerAlert={(params) => {
+                const newOrder: AlertOrder = {
+                  orderId: `KC-${Date.now().toString().slice(-6)}`,
+                  scannerName: 'Keltner (50,1)',
+                  timestamp: params.barTime,
+                  mode: config.executionMode,
+                  action: 'BUY',
+                  symbol: params.symbol,
+                  displayName: params.displayName,
+                  strike: params.strike,
+                  optionType: params.dir,
+                  quantity: params.quantity,
+                  estPremium: params.optionEntry,
+                  optionSlValue: params.optionSlValue,
+                  trailingSlOption: params.optionSlValue,
+                  highSinceEntry: params.optionEntry,
+                  optionTargetValue: params.optionTargetValue,
+                  capitalRequired: params.capitalRequired,
+                  spotPrice: params.barClose,
+                  stopLossSpot: params.spotSl,
+                  trailingSlSpot: params.spotSl,
+                  targetSpot: params.spotTarget,
+                  pnlPoints: 0,
+                  pnlInr: 0,
+                  status: 'KC_OPEN_ALERT',
+                  logicReason: params.reason,
+                };
+                if (soundEnabled) playAlertChime(params.dir === 'CE');
+                setJournal((prev) => [newOrder, ...prev].slice(0, 80));
+                setJournalTab('Keltner (50,1)');
+                setActiveTab('journal');
+              }}
+              onSyncTodayToJournal={(entries) => {
+                handleSyncScannerTradesToJournal('Keltner (50,1)', entries);
+                setActiveTab('journal');
+              }}
+              onOpenJournal={() => {
+                setJournalTab('Keltner (50,1)');
+                setActiveTab('journal');
+              }}
+            />
+          )}
+
+          {activeTab === 'rsi_wma' && (
+            <RsiWmaScannerView
+              bars={computedBars}
+              config={config}
+              onChangeConfig={setConfig}
+              liveChainByWeek={liveChainByWeek}
+              liveExpiryByWeek={liveExpiryByWeek}
+              liveFeedActive={liveFeedActive}
+              syncingLive={syncingLive}
+              onSyncLiveMarket={(weekOffsetOverride) => {
+                void handleSyncLiveMarket(weekOffsetOverride);
+              }}
+              onLogRsiAlert={(params) => {
+                const newOrder: AlertOrder = {
+                  orderId: `RSI-${Date.now().toString().slice(-6)}`,
+                  scannerName: 'RSI(4)/WMA(21)',
+                  timestamp: params.barTime,
+                  mode: config.executionMode,
+                  action: 'BUY',
+                  symbol: params.symbol,
+                  displayName: params.displayName,
+                  strike: params.strike,
+                  optionType: params.dir,
+                  quantity: params.quantity,
+                  estPremium: params.optionEntry,
+                  optionSlValue: params.optionSlValue,
+                  trailingSlOption: params.optionSlValue,
+                  highSinceEntry: params.optionEntry,
+                  optionTargetValue: params.optionTargetValue,
+                  capitalRequired: params.capitalRequired,
+                  spotPrice: params.barClose,
+                  stopLossSpot: params.spotSl,
+                  trailingSlSpot: params.spotSl,
+                  targetSpot: params.spotTarget,
+                  pnlPoints: 0,
+                  pnlInr: 0,
+                  status: 'RSI_OPEN_ALERT',
+                  logicReason: params.reason,
+                };
+                if (soundEnabled) playAlertChime(params.dir === 'CE');
+                setJournal((prev) => [newOrder, ...prev].slice(0, 80));
+                setJournalTab('RSI(4)/WMA(21)');
+                setActiveTab('journal');
+              }}
+              onSyncTodayToJournal={(entries) => {
+                handleSyncScannerTradesToJournal('RSI(4)/WMA(21)', entries);
+                setActiveTab('journal');
+              }}
+              onOpenJournal={() => {
+                setJournalTab('RSI(4)/WMA(21)');
+                setActiveTab('journal');
+              }}
+            />
+          )}
+
+          {activeTab === 'backtest' && (
+            <BacktestView
+              summary={backtestSummary}
+              regime={regime}
+              onRegimeChange={setRegime}
+              slPoints={config.stopLossPoints}
+              targetPoints={config.targetPoints}
+              trailingSlPoints={config.trailStepPoints}
+            />
+          )}
+
+          {activeTab === 'journal' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">
+                    Separate Strategy Trade Journals &amp; Risk-Reward Tracker
+                  </h2>
+                  <p className="text-sm text-slate-500">
+                    Each scanner keeps its own isolated trade journal from armed-candle entries so you can evaluate strategy performance, risk vs reward, TSL, and P&amp;L.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayEntries = buildTodayTradesForScanner({
+                        scannerName: journalTab,
+                        bars: computedBars,
+                        cfg: config,
+                        liveChain: liveChainByWeek[config.expiryWeekOffset],
+                        liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+                      });
+                      handleSyncScannerTradesToJournal(journalTab, todayEntries);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Sync Today&apos;s {journalTab} Entries</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJournalCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                  {activeJournalOrders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setJournal((prev) =>
+                          prev.filter((o) => (o.scannerName ?? 'EMA+ST') !== journalTab)
+                        )
+                      }
+                      className="px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer whitespace-nowrap"
+                    >
+                      Clear {journalTab}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Separate Strategy Journal Selector Tabs */}
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/80 rounded-xl">
+                {(
+                  [
+                    { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (${journalCounts.rsi})` },
+                    { id: 'Keltner (50,1)', label: `Keltner (50,1) (${journalCounts.kc})` },
+                    { id: 'EMA+ST', label: `EMA 9/21 + ST (${journalCounts.ema})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setJournalTab(tab.id)}
+                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      journalTab === tab.id
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Strategy Performance & Risk-Reward Summary */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">{journalTab} Entries</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                    {journalStats.count}
+                  </p>
+                  <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
+                    {journalStats.wins} Wins ({journalStats.count > 0 ? ((journalStats.wins / journalStats.count) * 100).toFixed(0) : 0}% Win Rate)
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Total Risk vs Target</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                    ₹{journalStats.totalRiskInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  </p>
+                  <p className="text-xs font-mono tabular-nums text-emerald-700 mt-1">
+                    Target Reward +₹{journalStats.totalRewardTargetInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Achieved Risk : Reward</p>
+                  <p
+                    className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                      journalStats.rrRatio >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {journalStats.rrRatio >= 0 ? '+' : ''}
+                    {journalStats.rrRatio.toFixed(2)}R
+                  </p>
+                  <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
+                    {journalStats.totalPts >= 0 ? '+' : ''}
+                    {journalStats.totalPts.toFixed(1)} Option pts
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Net Strategy P&amp;L</p>
+                  <p
+                    className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                      journalStats.totalInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {journalStats.totalInr >= 0 ? '+' : '-'}₹
+                    {Math.abs(journalStats.totalInr).toLocaleString('en-IN', {
+                      maximumFractionDigits: 0,
+                    })}
+                  </p>
+                  <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
+                    {journalStats.count === 0
+                      ? 'Sync to inspect today'
+                      : journalStats.totalInr >= 0
+                        ? 'Strategy Working Profitably'
+                        : 'Strategy In Drawdown'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                {activeJournalOrders.length === 0 ? (
+                  <div className="p-8 text-center space-y-3">
+                    <p className="text-sm font-medium text-slate-700">
+                      No entries logged yet in the {journalTab} journal
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Armed-candle breakouts log here automatically during live scanning, or click below to populate all {journalTab} entries taken today.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const todayEntries = buildTodayTradesForScanner({
+                          scannerName: journalTab,
+                          bars: computedBars,
+                          cfg: config,
+                          liveChain: liveChainByWeek[config.expiryWeekOffset],
+                          liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+                        });
+                        handleSyncScannerTradesToJournal(journalTab, todayEntries);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      Load Today&apos;s {journalTab} Entries
+                    </button>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                          <th className="py-2.5 px-3">Entry Time</th>
+                          <th className="py-2.5 px-3">Exit Time</th>
+                          <th className="py-2.5 px-3">ATM Strike</th>
+                          <th className="py-2.5 px-3 text-right">Price Moved (Spot &amp; Opt)</th>
+                          <th className="py-2.5 px-3 text-right">Capital Req.</th>
+                          <th className="py-2.5 px-3 text-right">SL / TSL / Target</th>
+                          <th className="py-2.5 px-3 text-right">Risk / R:R</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3 text-right">P&amp;L Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {activeJournalOrders.map((o) => {
+                          const riskAmt =
+                            o.riskInr ??
+                            Math.max(1, (o.estPremium - o.optionSlValue) * o.quantity);
+                          const rr = riskAmt > 0 ? o.pnlInr / riskAmt : 0;
+                          const currOpt = o.currentOptionPrice ?? o.exitOptionPrice ?? o.estPremium;
+                          const spotMove =
+                            o.spotMovedPts ??
+                            (o.exitSpot
+                              ? o.optionType === 'CE'
+                                ? o.exitSpot - o.spotPrice
+                                : o.spotPrice - o.exitSpot
+                              : 0);
+
+                          return (
+                            <tr key={o.orderId} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
+                                {o.timestamp}
+                                {o.armedTime && o.armedTime !== o.timestamp && (
+                                  <span className="block text-[11px] text-slate-500">
+                                    Armed {o.armedTime}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                                {o.exitTime ?? (o.action === 'BUY' ? 'Open (Live)' : '—')}
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className={`font-semibold ${
+                                      o.optionType === 'CE'
+                                        ? 'text-emerald-700'
+                                        : 'text-red-700'
+                                    }`}
+                                  >
+                                    {o.displayName}
+                                  </span>
+                                  <CopyStrikeButton copyText={o.displayName} />
+                                </div>
+                                <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
+                                  {o.symbol}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span
+                                  className={`font-semibold ${
+                                    spotMove >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                  }`}
+                                >
+                                  Spot {spotMove >= 0 ? '+' : ''}
+                                  {spotMove.toFixed(1)}p
+                                </span>
+                                <span className="block text-[11px] text-slate-500">
+                                  Opt ₹{o.estPremium.toFixed(1)} → ₹{currOpt.toFixed(1)} ({o.pnlPoints >= 0 ? '+' : ''}{o.pnlPoints.toFixed(1)}p)
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
+                                ₹{o.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span className="text-red-700 font-semibold">
+                                  ₹{o.optionSlValue.toFixed(1)}
+                                </span>{' '}
+                                /{' '}
+                                <span className="text-amber-700 font-semibold">
+                                  ₹{o.trailingSlOption.toFixed(1)}
+                                </span>{' '}
+                                /{' '}
+                                <span className="text-emerald-700 font-semibold">
+                                  ₹{o.optionTargetValue.toFixed(1)}
+                                </span>
+                                <span className="block text-[11px] text-slate-500">
+                                  Spot SL {o.stopLossSpot.toFixed(1)}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span
+                                  className={`font-bold ${
+                                    rr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                  }`}
+                                >
+                                  {rr >= 0 ? `+${rr.toFixed(2)}R` : `${rr.toFixed(2)}R`}
+                                </span>
+                                <span className="block text-[11px] text-slate-500">
+                                  Risk ₹{riskAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                {o.status}
+                              </td>
+                              <td
+                                className={`py-3 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                                  o.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                }`}
+                              >
+                                {o.pnlInr >= 0 ? '+' : '-'}₹
+                                {Math.abs(o.pnlInr).toLocaleString('en-IN', {
+                                  maximumFractionDigits: 0,
+                                })}
+                                <span className="block text-[11px] font-normal">
+                                  ({o.pnlPoints >= 0 ? '+' : ''}
+                                  {o.pnlPoints.toFixed(1)}p)
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'code' && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Modular Python 15m Signal &amp; Option TSL Codebase
+                </h2>
+                <p className="text-sm text-slate-500">
+                  Manual execution via Telegram Bot API + CSV journal, pandas_ta EMA 9/21 &amp; SuperTrend (21,1)/(14,2), Option 40/120 step TSL, and FYERS API v3 drop-in ready.
+                </p>
+              </div>
+              <CodeViewer files={pythonFiles} />
+            </div>
+          )}
+
+          {activeTab === 'config' && (
+            <StrategyConfigPanel config={config} onChange={setConfig} />
+          )}
+
+          {activeTab === 'mapping' && <ChartMappingView />}
+        </main>
+      </div>
+    </div>
+  );
+}
