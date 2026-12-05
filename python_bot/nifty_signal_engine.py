@@ -18,6 +18,7 @@ from data_feed import (
     format_option_label,
 )
 from indicators import evaluate_closed_candle
+from market_regime_classifier import RegimeConfig, is_market_tradable
 from tsl_manager import evaluate_option_risk
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -30,6 +31,14 @@ def in_entry_window(now: datetime, cfg: Config) -> bool:
 
 def run_engine() -> None:
     cfg = Config()
+    regime_cfg = RegimeConfig(
+        ema_fast=cfg.ema_fast,
+        ema_slow=cfg.ema_slow,
+        st1_period=cfg.st1_period,
+        st1_multiplier=cfg.st1_multiplier,
+        st2_period=cfg.st2_period,
+        st2_multiplier=cfg.st2_multiplier,
+    )
     active_trade = load_active_trade(cfg)
     last_evaluated_candle: str = ""
     eod_reminded_date: str = ""
@@ -152,8 +161,36 @@ def run_engine() -> None:
                 and in_entry_window(now, cfg)
             ):
                 last_evaluated_candle = signal.candle_time
-                if signal.buy_ce or signal.buy_pe:
-                    opt_type = "CE" if signal.buy_ce else "PE"
+                tradable, regime_label, regime_reason = is_market_tradable(
+                    df, bar_index=-2, cfg=regime_cfg
+                )
+
+                ce_allowed = signal.buy_ce and tradable and regime_label == "TRENDING_BULLISH"
+                pe_allowed = signal.buy_pe and tradable and regime_label == "TRENDING_BEARISH"
+
+                if not tradable:
+                    print(
+                        f"[{now.strftime('%H:%M:%S IST')}] REGIME BLOCKED ({regime_label}) | "
+                        f"Candle {signal.candle_time} | {regime_reason}"
+                    )
+                    if signal.buy_ce or signal.buy_pe:
+                        blocked_side = "CE" if signal.buy_ce else "PE"
+                        log_alert_csv(
+                            f"BLOCKED_{blocked_side}",
+                            f"NIFTY {calculate_atm_strike(signal.spot_close, cfg.strike_step)} {blocked_side}",
+                            "-",
+                            blocked_side,
+                            signal.spot_close,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            regime_reason,
+                            cfg,
+                        )
+                elif ce_allowed or pe_allowed:
+                    opt_type = "CE" if ce_allowed else "PE"
                     atm_strike = calculate_atm_strike(signal.spot_close, cfg.strike_step)
                     fyers_sym = format_option_label(atm_strike, opt_type, now)
                     strike_label = f"NIFTY {atm_strike} {opt_type}"
@@ -168,6 +205,7 @@ def run_engine() -> None:
                     target_price = round(entry_opt_price + cfg.option_target_points, 2)
                     qty = cfg.lot_size * cfg.lots
                     capital_req = round(entry_opt_price * qty, 2)
+                    full_reason = f"{regime_label} | {regime_reason} | {signal.reason}"
 
                     active_trade = {
                         "is_open": True,
@@ -189,11 +227,12 @@ def run_engine() -> None:
 
                     msg = (
                         f"<b>BUY {opt_type} ALERT — {strike_label}</b>\n"
+                        f"Regime: <b>{regime_label}</b>\n"
                         f"Symbol: <code>{fyers_sym}</code>\n"
                         f"Candle: {signal.candle_time} | Spot: {signal.spot_close}\n"
                         f"Option Entry: ₹{entry_opt_price:.2f} | Qty: {qty} (Cap: ₹{capital_req:,.2f})\n"
                         f"Initial SL (-40p): ₹{initial_sl:.2f} | Target (+120p): ₹{target_price:.2f}\n"
-                        f"Logic: {signal.reason}"
+                        f"Logic: {full_reason}"
                     )
                     send_telegram_alert(msg, cfg)
                     log_alert_csv(
@@ -207,12 +246,12 @@ def run_engine() -> None:
                         initial_sl,
                         target_price,
                         0.0,
-                        signal.reason,
+                        full_reason,
                         cfg,
                     )
                 else:
                     print(
-                        f"[{now.strftime('%H:%M:%S IST')}] Closed Candle {signal.candle_time} | "
+                        f"[{now.strftime('%H:%M:%S IST')}] Closed Candle {signal.candle_time} ({regime_label}) | "
                         f"Spot {signal.spot_close} | EMA9={signal.ema9} EMA21={signal.ema21} | "
                         f"ST1={'GREEN' if signal.st1_green else 'RED'} ST2={'GREEN' if signal.st2_green else 'RED'}"
                     )

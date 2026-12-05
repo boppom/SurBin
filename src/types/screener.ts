@@ -296,3 +296,42 @@ export interface PythonFileItem {
   description: string;
   content: string;
 }
+
+export type SpotRegimeLabel =
+  | 'TRENDING_BULLISH'
+  | 'TRENDING_BEARISH'
+  | 'SIDEWAYS_NO_TRADE';
+
+export interface SpotRegimeAssessment {
+  candleTime: string;
+  close: number;
+  regime: SpotRegimeLabel;
+  tradable: boolean;
+  reasonSummary: string;
+  sidewaysScore: number;
+  bullishScore: number;
+  bearishScore: number;
+  adx: number;
+  dmp: number;
+  dmn: number;
+  adxRising: boolean;
+  adxSlopingDown: boolean;
+  orbHigh: number | null;
+  orbLow: number | null;
+  orbStatus: string;
+  ema9: number;
+  ema21: number;
+  emaSpreadPct: number;
+  emaCrossCount: number;
+  pivot: number | null;
+  bc: number | null;
+  tc: number | null;
+  cprWidthPct: number | null;
+  pdh: number | null;
+  pdl: number | null;
+  insidePrevDayRange: boolean | null;
+  atr14: number;
+  atrSma20: number;
+  atrExpanding: boolean;
+}
+

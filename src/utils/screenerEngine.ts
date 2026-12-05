@@ -9,6 +9,8 @@ import {
   OptionBar,
   OptionDirection,
   RsiWmaScanResult,
+  SpotRegimeAssessment,
+  SpotRegimeLabel,
   StrategyConfig,
   TodayTradeEntry,
 } from '../types/screener';
@@ -2320,3 +2322,389 @@ export function buildTodayTradesForScanner(params: {
   trades.sort((a, b) => a.tradeNo - b.tradeNo);
   return trades;
 }
+
+function splitBarTime(timeStr: string): { dayKey: string; hhmm: string } {
+  const parts = timeStr.trim().split(/\s+/);
+  if (parts.length <= 1) {
+    return { dayKey: '', hhmm: parts[0] ?? '' };
+  }
+  return {
+    dayKey: parts.slice(0, -1).join(' '),
+    hhmm: parts[parts.length - 1] ?? '',
+  };
+}
+
+function calcWilderRmaSeries(values: number[], period: number): number[] {
+  const out: number[] = [];
+  const alpha = 1 / Math.max(1, period);
+  let prev = values[0] ?? 0;
+  for (let i = 0; i < values.length; i++) {
+    prev = i === 0 ? values[i] : values[i] * alpha + prev * (1 - alpha);
+    out.push(prev);
+  }
+  return out;
+}
+
+function calcAdxSeries(
+  bars: ComputedBar[],
+  period = 14
+): { adx: number[]; dmp: number[]; dmn: number[] } {
+  const plusDm: number[] = [0];
+  const minusDm: number[] = [0];
+
+  for (let i = 1; i < bars.length; i++) {
+    const upMove = bars[i].high - bars[i - 1].high;
+    const downMove = bars[i - 1].low - bars[i].low;
+    plusDm.push(upMove > downMove && upMove > 0 ? upMove : 0);
+    minusDm.push(downMove > upMove && downMove > 0 ? downMove : 0);
+  }
+
+  const atr = calcAtr(bars, period);
+  const smoothPlus = calcWilderRmaSeries(plusDm, period);
+  const smoothMinus = calcWilderRmaSeries(minusDm, period);
+
+  const dmp: number[] = [];
+  const dmn: number[] = [];
+  const dx: number[] = [];
+
+  for (let i = 0; i < bars.length; i++) {
+    const a = atr[i] > 0 ? atr[i] : 1;
+    const p = (100 * smoothPlus[i]) / a;
+    const m = (100 * smoothMinus[i]) / a;
+    const denom = p + m;
+    dmp.push(p);
+    dmn.push(m);
+    dx.push(denom > 0 ? (100 * Math.abs(p - m)) / denom : 0);
+  }
+
+  const adx = calcWilderRmaSeries(dx, period);
+  return { adx, dmp, dmn };
+}
+
+export function classifySpotMarketRegime(
+  bars: ComputedBar[],
+  barIndex = -1
+): SpotRegimeAssessment {
+  const n = bars.length;
+  const pos = barIndex >= 0 ? barIndex : n + barIndex;
+  const bar = bars[pos] ?? bars[n - 1];
+
+  if (!bar || n < 22 || pos < 21) {
+    return {
+      candleTime: bar?.time ?? '—',
+      close: bar?.close ?? 0,
+      regime: 'SIDEWAYS_NO_TRADE',
+      tradable: false,
+      reasonSummary: 'Blocked: Insufficient warmup candles for ADX(14)/EMA(21)',
+      sidewaysScore: 5,
+      bullishScore: 0,
+      bearishScore: 0,
+      adx: 0,
+      dmp: 0,
+      dmn: 0,
+      adxRising: false,
+      adxSlopingDown: false,
+      orbHigh: null,
+      orbLow: null,
+      orbStatus: 'WARMUP',
+      ema9: bar?.ema9 ?? 0,
+      ema21: bar?.ema21 ?? 0,
+      emaSpreadPct: 0,
+      emaCrossCount: 0,
+      pivot: null,
+      bc: null,
+      tc: null,
+      cprWidthPct: null,
+      pdh: null,
+      pdl: null,
+      insidePrevDayRange: null,
+      atr14: 0,
+      atrSma20: 0,
+      atrExpanding: false,
+    };
+  }
+
+  const { adx, dmp, dmn } = calcAdxSeries(bars, 14);
+  const atrSeries = calcAtr(bars, 14);
+
+  const adxCurr = adx[pos] ?? 0;
+  const adxPrev1 = adx[Math.max(0, pos - 1)] ?? adxCurr;
+  const adxPrev2 = adx[Math.max(0, pos - 2)] ?? adxPrev1;
+  const dmpCurr = dmp[pos] ?? 0;
+  const dmnCurr = dmn[pos] ?? 0;
+
+  const adxSlopingDown =
+    (adxCurr < adxPrev1 && adxPrev1 < adxPrev2) ||
+    (adxCurr < adxPrev1 && adxCurr < adxPrev2);
+  const adxRising = adxCurr > adxPrev1 && adxCurr >= adxPrev2;
+
+  const atr14Curr = atrSeries[pos] ?? 0;
+  const atrSlice = atrSeries.slice(Math.max(0, pos - 19), pos + 1);
+  const atrSma20Curr =
+    atrSlice.reduce((s, v) => s + v, 0) / Math.max(1, atrSlice.length);
+  const atrExpanding = atr14Curr > atrSma20Curr;
+
+  // EMA 9 & 21 Separation & 10-bar Crossover Count
+  const ema9Curr = bar.ema9;
+  const ema21Curr = bar.ema21;
+  const ema9Prev2 = bars[Math.max(0, pos - 2)]?.ema9 ?? ema9Curr;
+  const ema21Prev2 = bars[Math.max(0, pos - 2)]?.ema21 ?? ema21Curr;
+  const ema9Slope = ema9Curr - ema9Prev2;
+  const ema21Slope = ema21Curr - ema21Prev2;
+  const emaSpreadPct =
+    bar.close > 0 ? (Math.abs(ema9Curr - ema21Curr) / bar.close) * 100 : 0;
+
+  const lookStart = Math.max(1, pos - 9);
+  let emaCrossCount = 0;
+  for (let i = lookStart; i <= pos; i++) {
+    const prevDiff = bars[i - 1].ema9 - bars[i - 1].ema21;
+    const currDiff = bars[i].ema9 - bars[i].ema21;
+    if ((prevDiff > 0 && currDiff < 0) || (prevDiff < 0 && currDiff > 0)) {
+      emaCrossCount += 1;
+    }
+  }
+
+  // 2. 30-Minute ORB (09:15 to 09:45 IST)
+  const { dayKey: currDayKey, hhmm: currHhmm } = splitBarTime(bar.time);
+  const sessionBars = bars
+    .slice(0, pos + 1)
+    .filter((b) => splitBarTime(b.time).dayKey === currDayKey);
+
+  let orbBars = sessionBars.filter((b) => {
+    const t = splitBarTime(b.time).hhmm;
+    return t >= '09:15' && t < '09:45';
+  });
+  if (orbBars.length < 2 && sessionBars.length >= 2) {
+    orbBars = sessionBars.slice(0, 2);
+  }
+
+  let orbHigh: number | null = null;
+  let orbLow: number | null = null;
+  let orbStatus = 'ORB_FORMING';
+
+  if (orbBars.length >= 2) {
+    orbHigh = Number(Math.max(...orbBars.map((b) => b.high)).toFixed(2));
+    orbLow = Number(Math.min(...orbBars.map((b) => b.low)).toFixed(2));
+    const prevClose = bars[Math.max(0, pos - 1)]?.close ?? bar.close;
+
+    if (bar.close > orbHigh) {
+      const sustained =
+        prevClose > orbHigh || (bar.close - orbHigh) / Math.max(1, orbHigh) >= 0.0002;
+      orbStatus = sustained ? 'SUSTAINED_ABOVE_ORB' : 'TESTING_ORB_HIGH';
+    } else if (bar.close < orbLow) {
+      const sustained =
+        prevClose < orbLow || (orbLow - bar.close) / Math.max(1, orbLow) >= 0.0002;
+      orbStatus = sustained ? 'SUSTAINED_BELOW_ORB' : 'TESTING_ORB_LOW';
+    } else if (currHhmm >= '10:00') {
+      orbStatus = 'INSIDE_ORB_AFTER_10AM';
+    } else {
+      orbStatus = 'INSIDE_ORB_EARLY';
+    }
+  }
+
+  // 4. CPR & Previous Day High/Low Range
+  let prevDayKey: string | null = null;
+  for (let i = pos - 1; i >= 0; i--) {
+    const dk = splitBarTime(bars[i].time).dayKey;
+    if (dk && dk !== currDayKey) {
+      prevDayKey = dk;
+      break;
+    }
+  }
+
+  let pivot: number | null = null;
+  let bc: number | null = null;
+  let tc: number | null = null;
+  let cprWidthPct: number | null = null;
+  let pdh: number | null = null;
+  let pdl: number | null = null;
+  let insidePrevDayRange: boolean | null = null;
+
+  if (prevDayKey) {
+    const prevDayBars = bars
+      .slice(0, pos)
+      .filter((b) => splitBarTime(b.time).dayKey === prevDayKey);
+    if (prevDayBars.length > 0) {
+      pdh = Number(Math.max(...prevDayBars.map((b) => b.high)).toFixed(2));
+      pdl = Number(Math.min(...prevDayBars.map((b) => b.low)).toFixed(2));
+      const pdc = prevDayBars[prevDayBars.length - 1].close;
+      pivot = Number(((pdh + pdl + pdc) / 3).toFixed(2));
+      const bcRaw = (pdh + pdl) / 2;
+      const tcRaw = 2 * pivot - bcRaw;
+      bc = Number(Math.min(bcRaw, tcRaw).toFixed(2));
+      tc = Number(Math.max(bcRaw, tcRaw).toFixed(2));
+      cprWidthPct = pivot > 0 ? Number(((Math.abs(tc - bc) / pivot) * 100).toFixed(4)) : null;
+      insidePrevDayRange = bar.close >= pdl && bar.close <= pdh;
+    }
+  }
+
+  // Deterministic Scoring Engine
+  let sidewaysScore = 0;
+  let bullishScore = 0;
+  let bearishScore = 0;
+  const sidewaysReasons: string[] = [];
+  const bullReasons: string[] = [];
+  const bearReasons: string[] = [];
+
+  if (adxCurr < 20 || adxSlopingDown) {
+    if (adxCurr < 20) {
+      sidewaysScore += 3;
+      sidewaysReasons.push(`ADX ${adxCurr.toFixed(1)} < 20`);
+    }
+    if (adxSlopingDown) {
+      sidewaysScore += 2;
+      sidewaysReasons.push(
+        `ADX falling (${adxPrev2.toFixed(1)}→${adxPrev1.toFixed(1)}→${adxCurr.toFixed(1)})`
+      );
+    }
+  } else if (adxCurr >= 22 && adxRising) {
+    if (dmpCurr >= dmnCurr) {
+      bullishScore += 3;
+      bullReasons.push(`ADX ${adxCurr.toFixed(1)} rising (+DI ${dmpCurr.toFixed(1)} > -DI ${dmnCurr.toFixed(1)})`);
+    } else {
+      bearishScore += 3;
+      bearReasons.push(`ADX ${adxCurr.toFixed(1)} rising (-DI ${dmnCurr.toFixed(1)} > +DI ${dmpCurr.toFixed(1)})`);
+    }
+  } else if (adxRising && adxCurr >= 20) {
+    if (dmpCurr >= dmnCurr) bullishScore += 1;
+    else bearishScore += 1;
+  }
+
+  if (orbStatus === 'INSIDE_ORB_AFTER_10AM' && orbHigh !== null && orbLow !== null) {
+    sidewaysScore += 2;
+    sidewaysReasons.push(`Price inside 30-min ORB [${orbLow.toFixed(1)}–${orbHigh.toFixed(1)}]`);
+  } else if (orbStatus === 'SUSTAINED_ABOVE_ORB' && orbHigh !== null) {
+    bullishScore += 3;
+    bullReasons.push(`Sustained close > ORB_High ${orbHigh.toFixed(1)}`);
+  } else if (orbStatus === 'SUSTAINED_BELOW_ORB' && orbLow !== null) {
+    bearishScore += 3;
+    bearReasons.push(`Sustained close < ORB_Low ${orbLow.toFixed(1)}`);
+  }
+
+  if (emaCrossCount >= 2 || emaSpreadPct < 0.05) {
+    if (emaCrossCount >= 2) {
+      sidewaysScore += 2;
+      sidewaysReasons.push(`${emaCrossCount} EMA9/21 crosses in 10 bars`);
+    }
+    if (emaSpreadPct < 0.05) {
+      sidewaysScore += 2;
+      sidewaysReasons.push(`Flat EMA spread ${emaSpreadPct.toFixed(3)}% < 0.05%`);
+    }
+  } else {
+    if (ema9Curr > ema21Curr && ema9Slope > 0 && ema21Slope >= 0) {
+      bullishScore += 2;
+      bullReasons.push(`EMA9 > EMA21 rising (${emaSpreadPct.toFixed(2)}%)`);
+    } else if (ema9Curr < ema21Curr && ema9Slope < 0 && ema21Slope <= 0) {
+      bearishScore += 2;
+      bearReasons.push(`EMA9 < EMA21 falling (${emaSpreadPct.toFixed(2)}%)`);
+    }
+  }
+
+  if (cprWidthPct !== null) {
+    if (cprWidthPct > 0.35) {
+      sidewaysScore += 2;
+      sidewaysReasons.push(`Wide CPR ${cprWidthPct.toFixed(2)}% > 0.35%`);
+    } else if (cprWidthPct <= 0.25) {
+      if (ema9Curr > ema21Curr) bullishScore += 1;
+      else if (ema9Curr < ema21Curr) bearishScore += 1;
+    }
+  }
+
+  if (insidePrevDayRange === true && pdl !== null && pdh !== null) {
+    sidewaysScore += 1;
+    if (bc !== null && tc !== null && bar.close >= bc && bar.close <= tc) {
+      sidewaysScore += 1;
+      sidewaysReasons.push(`Trapped in CPR [${bc.toFixed(1)}–${tc.toFixed(1)}] & PDR`);
+    } else {
+      sidewaysReasons.push(`Inside Prev Day Range [${pdl.toFixed(1)}–${pdh.toFixed(1)}]`);
+    }
+  } else if (pdh !== null && bar.close > pdh) {
+    bullishScore += 2;
+    bullReasons.push(`Breakout > PDH ${pdh.toFixed(1)}`);
+  } else if (pdl !== null && bar.close < pdl) {
+    bearishScore += 2;
+    bearReasons.push(`Breakdown < PDL ${pdl.toFixed(1)}`);
+  }
+
+  if (atrExpanding) {
+    if (bullishScore >= bearishScore && ema9Curr >= ema21Curr) {
+      bullishScore += 2;
+      bullReasons.push(`ATR(14) ${atr14Curr.toFixed(1)} > SMA20 ${atrSma20Curr.toFixed(1)}`);
+    } else if (bearishScore > bullishScore && ema9Curr <= ema21Curr) {
+      bearishScore += 2;
+      bearReasons.push(`ATR(14) ${atr14Curr.toFixed(1)} > SMA20 ${atrSma20Curr.toFixed(1)}`);
+    }
+  } else {
+    sidewaysScore += 1;
+    sidewaysReasons.push(`ATR contracting (${atr14Curr.toFixed(1)} ≤ ${atrSma20Curr.toFixed(1)})`);
+  }
+
+  const hardChopVeto =
+    adxCurr < 20 &&
+    (orbStatus === 'INSIDE_ORB_AFTER_10AM' || emaCrossCount >= 2 || emaSpreadPct < 0.05);
+
+  const bestTrendScore = Math.max(bullishScore, bearishScore);
+  let regime: SpotRegimeLabel;
+  let tradable: boolean;
+  let reasonSummary: string;
+
+  if (hardChopVeto || sidewaysScore >= bestTrendScore || bestTrendScore < 4) {
+    regime = 'SIDEWAYS_NO_TRADE';
+    tradable = false;
+    reasonSummary = `Blocked: ${
+      sidewaysReasons.length > 0
+        ? sidewaysReasons.slice(0, 3).join(' & ')
+        : 'Low directional conviction'
+    }`;
+  } else if (bullishScore >= bearishScore + 2 && bar.close >= ema21Curr) {
+    regime = 'TRENDING_BULLISH';
+    tradable = true;
+    reasonSummary = `Trending Bullish: ${bullReasons.slice(0, 4).join(' | ')}`;
+  } else if (bearishScore >= bullishScore + 2 && bar.close <= ema21Curr) {
+    regime = 'TRENDING_BEARISH';
+    tradable = true;
+    reasonSummary = `Trending Bearish: ${bearReasons.slice(0, 4).join(' | ')}`;
+  } else {
+    regime = 'SIDEWAYS_NO_TRADE';
+    tradable = false;
+    reasonSummary = `Blocked: ${
+      sidewaysReasons.length > 0
+        ? sidewaysReasons.slice(0, 2).join(' & ')
+        : 'Mixed bull/bear scores'
+    }`;
+  }
+
+  return {
+    candleTime: bar.time,
+    close: Number(bar.close.toFixed(2)),
+    regime,
+    tradable,
+    reasonSummary,
+    sidewaysScore,
+    bullishScore,
+    bearishScore,
+    adx: Number(adxCurr.toFixed(2)),
+    dmp: Number(dmpCurr.toFixed(2)),
+    dmn: Number(dmnCurr.toFixed(2)),
+    adxRising,
+    adxSlopingDown,
+    orbHigh,
+    orbLow,
+    orbStatus,
+    ema9: Number(ema9Curr.toFixed(2)),
+    ema21: Number(ema21Curr.toFixed(2)),
+    emaSpreadPct: Number(emaSpreadPct.toFixed(4)),
+    emaCrossCount,
+    pivot,
+    bc,
+    tc,
+    cprWidthPct,
+    pdh,
+    pdl,
+    insidePrevDayRange,
+    atr14: Number(atr14Curr.toFixed(2)),
+    atrSma20: Number(atrSma20Curr.toFixed(2)),
+    atrExpanding,
+  };
+}
+

@@ -577,16 +577,16 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
           </div>
 
           <div className="bg-white border border-blue-200 rounded-lg p-3">
-            <p className="text-xs font-medium text-slate-500">Option Chain LTP (Live)</p>
+            <p className="text-xs font-medium text-slate-500">Live Option LTP</p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
               ₹{contract.estimatedPremium.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-500 truncate">
               {liveMatchedLtp
-                ? `Live NSE Chain · ${contract.expiryInfo.expiryLabel}`
+                ? `Live NSE Feed · ${contract.expiryInfo.expiryLabel}`
                 : liveFeedActive
                   ? 'Weekly BS Fallback'
-                  : 'Syncing live option chain...'}
+                  : 'Syncing live option LTP...'}
             </p>
           </div>
 

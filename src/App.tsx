@@ -27,6 +27,7 @@ import keltnerScannerPy from '../python_bot/keltner_scanner.py?raw';
 import rsiWmaScannerPy from '../python_bot/rsi_wma_scanner.py?raw';
 import dataFeedPy from '../python_bot/data_feed.py?raw';
 import indicatorsPy from '../python_bot/indicators.py?raw';
+import marketRegimeClassifierPy from '../python_bot/market_regime_classifier.py?raw';
 import tslManagerPy from '../python_bot/tsl_manager.py?raw';
 import alertsLoggerPy from '../python_bot/alerts_logger.py?raw';
 import backtestPy from '../python_bot/backtest.py?raw';
@@ -39,6 +40,7 @@ import { ChartMappingView } from './components/ChartMappingView';
 import { CodeViewer } from './components/CodeViewer';
 import { CopyStrikeButton } from './components/CopyStrikeButton';
 import { KeltnerScannerView } from './components/KeltnerScannerView';
+import { MarketRegimeBanner } from './components/MarketRegimeBanner';
 import { OptionStrikeChart } from './components/OptionStrikeChart';
 import { RsiWmaScannerView } from './components/RsiWmaScannerView';
 import { StrategyConfigPanel } from './components/StrategyConfigPanel';
@@ -57,6 +59,7 @@ import {
   calculateKeltnerOptionRisk,
   calculateOptionLevels,
   calculateRsiWmaOptionRisk,
+  classifySpotMarketRegime,
   computeBars,
   computeOptionBars,
   DEFAULT_CONFIG,
@@ -170,11 +173,13 @@ export default function App() {
     'RSI(4)/WMA(21)' | 'Keltner (50,1)' | 'EMA+ST'
   >('RSI(4)/WMA(21)');
 
+  const [regimeGateEnabled, setRegimeGateEnabled] = useState(true);
   const [liveAlert, setLiveAlert] = useState<AlertOrder | null>(null);
   const [journal, setJournal] = useState<AlertOrder[]>([]);
 
   const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
   const latestBar = computedBars[computedBars.length - 1];
+  const spotRegime = useMemo(() => classifySpotMarketRegime(computedBars), [computedBars]);
   const checklist = useMemo(() => getIndicatorChecklist(latestBar), [latestBar]);
   const todayScan = useMemo(
     () => scanDayFromFirstCandle(candles, config),
@@ -523,6 +528,13 @@ export default function App() {
         content: indicatorsPy,
       },
       {
+        filename: 'market_regime_classifier.py',
+        title: 'Market Regime Classifier & Entry Gate',
+        description:
+          'ADX(14), 30-min ORB, EMA 9/21 spread & crosses, CPR/PDH-PDL, and ATR(14) gate blocking sideways chop.',
+        content: marketRegimeClassifierPy,
+      },
+      {
         filename: 'tsl_manager.py',
         title: 'Option Chart Exit & Step TSL Manager',
         description:
@@ -848,7 +860,13 @@ export default function App() {
       // 2. Emit NEW alert ONLY for the currently selected scanner (never mix scanners)
       if (activeTab === 'screener') {
         setArmedAlert(null);
-        if (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') {
+        const liveRegime = classifySpotMarketRegime(liveComputed);
+        const regimeAllowsEma =
+          !regimeGateEnabled ||
+          (verdict.status === 'BUY_CE' && liveRegime.regime === 'TRENDING_BULLISH') ||
+          (verdict.status === 'BUY_PE' && liveRegime.regime === 'TRENDING_BEARISH');
+
+        if ((verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') && regimeAllowsEma) {
           const emaSignalKey = `EMA|${verdict.signalTime}|${verdict.direction}`;
           if (emaSignalKey !== lastEmaSignalKeyRef.current) {
             lastEmaSignalKeyRef.current = emaSignalKey;
@@ -868,7 +886,7 @@ export default function App() {
               verdict.signalSpot,
               verdict.signalTime,
               verdict.direction,
-              verdict.reason,
+              `${liveRegime.regime} | ${verdict.reason}`,
               sigLtp,
               { playChime: !options?.initialLoad },
               nextExpiries[expIdx]
@@ -1596,54 +1614,80 @@ export default function App() {
                 </div>
               </div>
 
+              <MarketRegimeBanner
+                assessment={spotRegime}
+                gateEnabled={regimeGateEnabled}
+                onToggleGate={() => setRegimeGateEnabled((v) => !v)}
+              />
+
               {activeTab === 'screener' ? (
-                <div
-                  className={`rounded-lg border p-3 text-left ${
-                    emaVerdict.status === 'BUY_CE'
-                      ? 'bg-emerald-50/70 border-emerald-300'
-                      : emaVerdict.status === 'BUY_PE'
-                        ? 'bg-red-50/70 border-red-300'
-                        : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Selected Scanner · EMA 9/21 + Dual SuperTrend (21,1 &amp; 14,2)
-                    </span>
-                    <span
-                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
-                        emaVerdict.status === 'BUY_CE'
-                          ? 'bg-emerald-700 text-white'
-                          : emaVerdict.status === 'BUY_PE'
-                            ? 'bg-red-700 text-white'
-                            : 'bg-slate-200 text-slate-700'
+                (() => {
+                  const emaBlockedByRegime =
+                    regimeGateEnabled &&
+                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' ||
+                      (emaVerdict.status === 'BUY_CE' &&
+                        spotRegime.regime !== 'TRENDING_BULLISH') ||
+                      (emaVerdict.status === 'BUY_PE' &&
+                        spotRegime.regime !== 'TRENDING_BEARISH'));
+
+                  return (
+                    <div
+                      className={`rounded-lg border p-3 text-left ${
+                        emaBlockedByRegime
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : emaVerdict.status === 'BUY_CE'
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : emaVerdict.status === 'BUY_PE'
+                              ? 'bg-red-50/70 border-red-300'
+                              : 'bg-slate-50 border-slate-200'
                       }`}
                     >
-                      {emaVerdict.status === 'BUY_CE'
-                        ? `BUY ${atmContract.strike} CE`
-                        : emaVerdict.status === 'BUY_PE'
-                          ? `BUY ${atmContract.strike} PE`
-                          : 'WAIT · NO SIGNAL'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
-                      {atmContract.displayName} · LTP ₹{atmContract.estimatedPremium.toFixed(2)} · Cap ₹
-                      {atmContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
-                      {optionLevels.optionSlValue.toFixed(2)} · Tgt ₹
-                      {optionLevels.optionTargetValue.toFixed(2)}
-                    </p>
-                    <CopyStrikeButton copyText={atmContract.displayName} />
-                  </div>
-                  <p className="text-[11px] text-slate-600 truncate mt-1">
-                    {emaVerdict.signalTime} · {emaVerdict.reason}
-                  </p>
-                  <p className="text-[11px] font-medium text-slate-700 mt-1">
-                    {emaVerdict.status === 'WAIT'
-                      ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
-                      : `Rule: Triggered at ${emaVerdict.signalTime}. If already entered on ALERT, HOLD until SL (-40p), Target (+120p), or ST(21,1) reversal.`}
-                  </p>
-                </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                          Selected Scanner · EMA 9/21 + Dual SuperTrend (21,1 &amp; 14,2)
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                            emaBlockedByRegime
+                              ? 'bg-amber-700 text-white'
+                              : emaVerdict.status === 'BUY_CE'
+                                ? 'bg-emerald-700 text-white'
+                                : emaVerdict.status === 'BUY_PE'
+                                  ? 'bg-red-700 text-white'
+                                  : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {emaBlockedByRegime
+                            ? 'BLOCKED · SIDEWAYS / MISMATCH'
+                            : emaVerdict.status === 'BUY_CE'
+                              ? `BUY ${atmContract.strike} CE`
+                              : emaVerdict.status === 'BUY_PE'
+                                ? `BUY ${atmContract.strike} PE`
+                                : 'WAIT · NO SIGNAL'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                          {atmContract.displayName} · LTP ₹{atmContract.estimatedPremium.toFixed(2)} · Cap ₹
+                          {atmContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
+                          {optionLevels.optionSlValue.toFixed(2)} · Tgt ₹
+                          {optionLevels.optionTargetValue.toFixed(2)}
+                        </p>
+                        <CopyStrikeButton copyText={atmContract.displayName} />
+                      </div>
+                      <p className="text-[11px] text-slate-600 truncate mt-1">
+                        {emaVerdict.signalTime} · {emaBlockedByRegime ? spotRegime.reasonSummary : emaVerdict.reason}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-700 mt-1">
+                        {emaBlockedByRegime
+                          ? `Gate Active: ${spotRegime.regime} — New CE/PE entries blocked to avoid sideways theta decay.`
+                          : emaVerdict.status === 'WAIT'
+                            ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
+                            : `Rule: Triggered at ${emaVerdict.signalTime}. If already entered on ALERT, HOLD until SL (-40p), Target (+120p), or ST(21,1) reversal.`}
+                      </p>
+                    </div>
+                  );
+                })()
               ) : activeTab === 'keltner' ? (
                 <div
                   className={`rounded-lg border p-3 text-left ${
@@ -2105,17 +2149,17 @@ export default function App() {
 
                   <div className="bg-white border border-blue-200 rounded-lg p-3">
                     <p className="text-xs font-medium text-slate-500">
-                      Option Chain LTP (Live)
+                      Live Option LTP
                     </p>
                     <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
                       ₹{atmContract.estimatedPremium.toFixed(2)}
                     </p>
                     <p className="text-[11px] font-mono text-slate-500 truncate">
                       {liveMatchedLtp
-                        ? `Live NSE Chain · ${atmContract.expiryInfo.expiryLabel}`
+                        ? `Live NSE Feed · ${atmContract.expiryInfo.expiryLabel}`
                         : liveFeedActive
                           ? 'Weekly BS Fallback'
-                          : 'Syncing live option chain...'}
+                          : 'Syncing live option LTP...'}
                     </p>
                   </div>
 
@@ -2158,67 +2202,6 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-
-                {/* Live Option Chain Snapshot Strip (ATM ± 100 strikes, Read-Only) */}
-                {liveChainByWeek[config.expiryWeekOffset] && (
-                  <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                    <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-800">
-                        Live Option Chain · {atmContract.expiryInfo.expiryLabel}
-                      </span>
-                      <span className="font-mono text-slate-500">
-                        Spot {spotTradeLevels.entryPrice.toFixed(2)} · Read-Only Exchange Feed
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-xs font-mono tabular-nums text-center border-collapse">
-                        <thead>
-                          <tr className="border-b border-slate-200 text-slate-500 bg-slate-50/50">
-                            <th className="py-1.5 px-3 text-right">Call (CE) LTP</th>
-                            <th className="py-1.5 px-3">Strike</th>
-                            <th className="py-1.5 px-3 text-left">Put (PE) LTP</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {[-100, -50, 0, 50, 100].map((diff) => {
-                            const rowStrike = signalAtm + diff;
-                            const q = liveChainByWeek[config.expiryWeekOffset]?.[rowStrike];
-                            const isTarget = rowStrike === atmContract.strike;
-                            return (
-                              <tr
-                                key={rowStrike}
-                                className={isTarget ? 'bg-blue-50/70 font-bold' : ''}
-                              >
-                                <td
-                                  className={`py-1.5 px-3 text-right ${
-                                    isTarget && activeSide === 'CE'
-                                      ? 'text-emerald-700'
-                                      : 'text-slate-700'
-                                  }`}
-                                >
-                                  {q?.ceLtp != null ? `₹${q.ceLtp.toFixed(2)}` : '—'}
-                                </td>
-                                <td className="py-1.5 px-3 text-slate-900">
-                                  {rowStrike}
-                                  {diff === 0 ? ' (ATM)' : ''}
-                                </td>
-                                <td
-                                  className={`py-1.5 px-3 text-left ${
-                                    isTarget && activeSide === 'PE'
-                                      ? 'text-red-700'
-                                      : 'text-slate-700'
-                                  }`}
-                                >
-                                  {q?.peLtp != null ? `₹${q.peLtp.toFixed(2)}` : '—'}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
               </section>
 
               {/* Today's Entries, Dynamic TSL & Live P&L Status */}
