@@ -247,39 +247,46 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
-                2nd Target (Option Pts)
-              </label>
-              <input
-                type="number"
-                value={config.targetPoints}
-                min={20}
-                onChange={(e) => {
-                  const t2 = Number(e.target.value) || 80;
-                  onChange({
-                    ...config,
-                    targetPoints: t2,
-                    targetLockPoints: Math.max(0, t2 - config.trailStepPoints),
-                  });
-                }}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">
-                1st Target / 20p Trail Step (Pts)
+                1st Target / 2nd Target (Pts)
               </label>
               <div className="flex gap-2">
                 <input
                   type="number"
                   value={config.breakevenTriggerPoints}
                   min={10}
-                  onChange={(e) =>
-                    updateField('breakevenTriggerPoints', Number(e.target.value) || 40)
-                  }
+                  onChange={(e) => {
+                    const t1 = Number(e.target.value) || 40;
+                    onChange({
+                      ...config,
+                      breakevenTriggerPoints: t1,
+                      targetLockPoints: t1 + config.trailStepPoints,
+                    });
+                  }}
                   className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
-                  title="1st Target / TSL activation points (40)"
+                  title="1st Target (40p)"
                 />
+                <input
+                  type="number"
+                  value={config.targetPoints}
+                  min={20}
+                  onChange={(e) => {
+                    const t2 = Number(e.target.value) || 80;
+                    onChange({
+                      ...config,
+                      targetPoints: t2,
+                    });
+                  }}
+                  className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+                  title="2nd Target (80p)"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Trail Step / Point Lock (T1 + 20)
+              </label>
+              <div className="flex gap-2">
                 <input
                   type="number"
                   value={config.trailStepPoints}
@@ -290,15 +297,29 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
                       ...config,
                       trailStepPoints: step,
                       trailingSlPoints: step,
-                      targetLockPoints: Math.max(0, config.targetPoints - step),
+                      targetLockPoints: config.breakevenTriggerPoints + step,
                     });
                   }}
                   className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
-                  title="Trailing SL step over 1st target (20)"
+                  title="Trailing SL step over 1st target (20p)"
+                />
+                <input
+                  type="number"
+                  value={config.targetLockPoints}
+                  min={10}
+                  onChange={(e) =>
+                    updateField('targetLockPoints', Number(e.target.value) || 60)
+                  }
+                  className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
+                  title="Point Lock at 2nd Target = Target 1 + 20 (60p)"
                 />
               </div>
             </div>
           </div>
+
+          <p className="text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            Point Lock Ladder: Initial SL -{config.stopLossPoints}p · At T1 (+{config.breakevenTriggerPoints}p) locks +{Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p · At +{config.breakevenTriggerPoints + config.trailStepPoints}p locks +{config.breakevenTriggerPoints}p · At T2 (+{config.targetPoints}p) Point Lock = +{config.targetLockPoints}p (T1 + {config.trailStepPoints}p)
+          </p>
         </section>
 
         {/* Indicator Tunings */}

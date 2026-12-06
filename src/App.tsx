@@ -1750,7 +1750,7 @@ export default function App() {
                           ? `Gate Active: ${spotRegime.regime} — New CE/PE entries blocked to avoid sideways theta decay.`
                           : emaVerdict.status === 'WAIT'
                             ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
-                            : `Rule: Triggered at ${emaVerdict.signalTime}. HOLD until SL (-${config.stopLossPoints}p), T1 (+${config.breakevenTriggerPoints}p -> TSL +${Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p), T2 (+${config.targetPoints}p), or ST(21,1) reversal.`}
+                            : `Rule: Triggered at ${emaVerdict.signalTime}. HOLD until SL (-${config.stopLossPoints}p), T1 (+${config.breakevenTriggerPoints}p -> Lock +${Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p), T2 (+${config.targetPoints}p -> Lock +${config.targetLockPoints}p), or ST(21,1) reversal.`}
                       </p>
                     </div>
                   );
@@ -2265,7 +2265,7 @@ export default function App() {
                       ₹{(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} / ₹{optionLevels.optionTargetValue.toFixed(2)}
                     </p>
                     <p className="text-[11px] font-mono text-slate-600">
-                      TSL +{Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p at T1 · T2 +₹{Math.round(config.targetPoints * atmContract.quantity).toLocaleString('en-IN')}
+                      T1 Lock +{Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p · T2 Lock +{config.targetLockPoints}p (T1+20)
                     </p>
                   </div>
                 </div>
