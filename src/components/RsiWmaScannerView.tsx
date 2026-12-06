@@ -247,7 +247,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
     [todayTrades]
   );
 
-  const aboveEma14 = scan.latestBar.close >= scan.latestBar.ema14;
+  const rsiBullishBias = scan.latestBar.rsi4 >= scan.latestBar.rsiWma21;
 
   const chartSwitcher = (
     <div className="inline-flex items-center p-0.5 bg-slate-200/80 rounded-lg">
@@ -319,12 +319,11 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               <span className="text-slate-400">·</span>
               <span
                 className={`font-semibold ${
-                  aboveEma14 ? 'text-emerald-800' : 'text-red-800'
+                  rsiBullishBias ? 'text-emerald-800' : 'text-red-800'
                 }`}
               >
-                Spot {scan.latestBar.close.toFixed(1)} {aboveEma14 ? '≥' : '<'} EMA(14){' '}
-                {scan.latestBar.ema14.toFixed(1)} (
-                {aboveEma14 ? 'CE Only · No PE' : 'PE Only · No CE'})
+                RSI({config.rsiPeriod}) {scan.latestBar.rsi4.toFixed(1)} {rsiBullishBias ? '≥' : '<'}{' '}
+                WMA({config.rsiWmaPeriod}) {scan.latestBar.rsiWma21.toFixed(1)} (Pure Oscillator · No EMA14)
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -500,8 +499,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             {chartSwitcher}
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-600">
-            Spot {scan.latestBar.close.toFixed(1)} · EMA(14){' '}
-            {scan.latestBar.ema14.toFixed(1)} · RSI({config.rsiPeriod}){' '}
+            Spot {scan.latestBar.close.toFixed(1)} · RSI({config.rsiPeriod}){' '}
             {scan.latestBar.rsi4.toFixed(1)} · WMA({config.rsiWmaPeriod}){' '}
             {scan.latestBar.rsiWma21.toFixed(1)}
           </span>
@@ -618,12 +616,11 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-slate-900">
-              RSI({config.rsiPeriod}) / WMA({config.rsiWmaPeriod}) + EMA(14) Day Timeline (
+              RSI({config.rsiPeriod}) / WMA({config.rsiWmaPeriod}) Day Timeline (
               {scan.dayPrefix})
             </h2>
             <p className="text-xs text-slate-500">
-              CE only ≥ EMA(14) · PE only ≤ EMA(14) · Trail 50% of 1:1 on 1:1 cross · Trail
-              1:1.5 on 1:2 reach
+              Pure RSI/WMA cross + High/Low break (No EMA14 filter) · Trail 50% of 1:1 on 1:1 cross · Trail 1:1.5 on 1:2 reach
             </p>
           </div>
 
@@ -633,12 +630,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               .reverse()
               .map((b) => {
                 const isTrig = b.rsiBullTrigger || b.rsiBearTrigger;
-                const ceAllowed = b.close >= b.ema14;
-                const peAllowed = b.close <= b.ema14;
-                const isArmed =
-                  !isTrig && ((b.rsiCrossUp && ceAllowed) || (b.rsiCrossDown && peAllowed));
-                const isBlocked =
-                  !isTrig && ((b.rsiCrossUp && !ceAllowed) || (b.rsiCrossDown && !peAllowed));
+                const isArmed = !isTrig && (b.rsiCrossUp || b.rsiCrossDown);
 
                 return (
                   <div
@@ -648,18 +640,13 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                         ? 'bg-blue-50/70'
                         : isArmed
                           ? 'bg-amber-50/50'
-                          : isBlocked
-                            ? 'bg-slate-50'
-                            : ''
+                          : ''
                     }`}
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
                         <span className="font-semibold text-slate-900">{b.time}</span>
                         <span className="text-slate-700">Spot {b.close.toFixed(1)}</span>
-                        <span className="text-orange-600 font-semibold">
-                          EMA14 {b.ema14.toFixed(1)}
-                        </span>
                         <span className="text-violet-700 font-semibold">
                           RSI {b.rsi4.toFixed(1)}
                         </span>
@@ -677,9 +664,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                             ? 'text-red-700'
                             : isArmed
                               ? 'text-blue-700'
-                              : isBlocked
-                                ? 'text-amber-700'
-                                : 'text-slate-400'
+                              : 'text-slate-400'
                       }`}
                     >
                       {b.rsiBullTrigger
@@ -690,9 +675,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                             ? b.rsiCrossUp
                               ? 'ARMED CE'
                               : 'ARMED PE'
-                            : isBlocked
-                              ? 'EMA14 SKIP'
-                              : 'WAIT'}
+                            : 'WAIT'}
                     </span>
                   </div>
                 );
@@ -704,10 +687,10 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) + EMA(14) Rules
+                RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Rules
               </h2>
               <p className="text-xs text-slate-500">
-                EMA(14) trend filter · Candle L/H SL · 1:1 → TSL 50% · 1:2 → TSL 1:1.5
+                Pure oscillator cross (No EMA14) · Candle L/H SL · 1:1 → TSL 50% · 1:2 → TSL 1:1.5
               </p>
             </div>
             <button

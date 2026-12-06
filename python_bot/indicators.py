@@ -1,6 +1,8 @@
 """15-Minute NIFTY 50 Spot Indicators (pandas & pandas_ta) and Signal Evaluator."""
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
@@ -11,6 +13,8 @@ except ImportError:
     HAS_PANDAS_TA = False
 
 from config import Config
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 @dataclass
@@ -114,17 +118,42 @@ def compute_indicators(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 
     both_green = (work["st1_dir"] == 1) & (work["st2_dir"] == 1) & (work["close"] > work["st1_val"]) & (work["close"] > work["st2_val"])
     both_red = (work["st1_dir"] == -1) & (work["st2_dir"] == -1) & (work["close"] < work["st1_val"]) & (work["close"] < work["st2_val"])
+    prev_both_green = both_green.shift(1).fillna(False).astype(bool)
+    prev_both_red = both_red.shift(1).fillna(False).astype(bool)
 
-    work["buy_ce"] = work["ema_cross_up"] & both_green
-    work["buy_pe"] = work["ema_cross_down"] & both_red
+    work["st_catchup_bull"] = (work["ema9"] > work["ema21"]) & both_green & (~prev_both_green)
+    work["st_catchup_bear"] = (work["ema9"] < work["ema21"]) & both_red & (~prev_both_red)
+
+    work["buy_ce"] = (work["ema_cross_up"] & both_green) | work["st_catchup_bull"]
+    work["buy_pe"] = (work["ema_cross_down"] & both_red) | work["st_catchup_bear"]
     return work
 
 
-def evaluate_closed_candle(df: pd.DataFrame, cfg: Config, bar_index: int = -2) -> SpotSignal:
-    """Evaluate the latest CLOSED 15-minute spot candle (index -2 during live polling)."""
+def get_latest_closed_bar_index(
+    df: pd.DataFrame, timeframe_minutes: int = 15, now: datetime | None = None
+) -> int:
+    """Return -1 if the latest 15m bar has already closed, else -2 (forming bar ignored)."""
+    if len(df) < 2:
+        return -1
+    ref_now = now.astimezone(IST) if now else datetime.now(IST)
+    last_ts = pd.Timestamp(df.index[-1])
+    if last_ts.tzinfo is None:
+        last_ts = last_ts.tz_localize(IST)
+    else:
+        last_ts = last_ts.tz_convert(IST)
+    if ref_now >= last_ts.to_pydatetime() + timedelta(minutes=timeframe_minutes):
+        return -1
+    return -2
+
+
+def evaluate_closed_candle(
+    df: pd.DataFrame, cfg: Config, bar_index: int | None = None
+) -> SpotSignal:
+    """Evaluate the latest CLOSED 15-minute spot candle (never an unclosed forming bar)."""
+    resolved_idx = get_latest_closed_bar_index(df) if bar_index is None else bar_index
     enriched = compute_indicators(df, cfg)
-    row = enriched.iloc[bar_index]
-    ts = str(enriched.index[bar_index])
+    row = enriched.iloc[resolved_idx]
+    ts = str(enriched.index[resolved_idx])
 
     buy_ce = bool(row["buy_ce"])
     buy_pe = bool(row["buy_pe"])
@@ -132,11 +161,17 @@ def evaluate_closed_candle(df: pd.DataFrame, cfg: Config, bar_index: int = -2) -
     st2_green = int(row["st2_dir"]) == 1
 
     if buy_ce:
-        reason = "EMA 9 crossed above EMA 21 AND SuperTrend (21,1) & (14,2) are GREEN"
+        if bool(row.get("ema_cross_up", False)):
+            reason = "Closed candle: EMA 9 crossed above EMA 21 AND SuperTrend (21,1) & (14,2) GREEN"
+        else:
+            reason = "Closed candle: EMA 9 > EMA 21 active & SuperTrend (21,1)/(14,2) flipped GREEN"
     elif buy_pe:
-        reason = "EMA 9 crossed below EMA 21 AND SuperTrend (21,1) & (14,2) are RED"
+        if bool(row.get("ema_cross_down", False)):
+            reason = "Closed candle: EMA 9 crossed below EMA 21 AND SuperTrend (21,1) & (14,2) RED"
+        else:
+            reason = "Closed candle: EMA 9 < EMA 21 active & SuperTrend (21,1)/(14,2) flipped RED"
     else:
-        reason = "No fresh EMA 9/21 crossover with dual SuperTrend confirmation"
+        reason = "No closed-candle EMA 9/21 + SuperTrend confirmation"
 
     return SpotSignal(
         candle_time=ts,

@@ -1,6 +1,7 @@
 import {
   BacktestSummary,
   BacktestTrade,
+  BtstScanResult,
   Candle,
   ComputedBar,
   IndicatorCheck,
@@ -8,6 +9,7 @@ import {
   MarketRegime,
   MonthlyBacktestStat,
   MultiScannerBacktestSummary,
+  NseMarketStatus,
   OptionBar,
   OptionDirection,
   RsiWmaScanResult,
@@ -114,6 +116,85 @@ function getIstDateComponents(now = new Date()): {
     hour: Number(get('hour')) % 24,
     minute: Number(get('minute')),
     weekday: wkMap[get('weekday')] ?? 2,
+  };
+}
+
+const NSE_FIXED_HOLIDAYS_MMDD = new Set([
+  '01-26', // Republic Day
+  '05-01', // Maharashtra Day
+  '08-15', // Independence Day
+  '10-02', // Mahatma Gandhi Jayanti
+  '12-25', // Christmas
+]);
+
+export function getNseMarketStatus(now = new Date()): NseMarketStatus {
+  const ist = getIstDateComponents(now);
+  const mins = ist.hour * 60 + ist.minute;
+  const isWeekend = ist.weekday === 0 || ist.weekday === 6;
+  const mmdd = `${String(ist.month).padStart(2, '0')}-${String(ist.day).padStart(2, '0')}`;
+  const isHoliday = NSE_FIXED_HOLIDAYS_MMDD.has(mmdd);
+
+  const istTimeLabel = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now);
+
+  if (isWeekend) {
+    return {
+      isOpen: false,
+      isPreOpen: false,
+      isWeekend: true,
+      statusLabel: 'MARKET CLOSED (WEEKEND)',
+      detailText: 'NSE Mon–Fri 09:15–15:30 IST · Showing Last Close',
+      istTimeLabel: `${istTimeLabel} IST`,
+    };
+  }
+
+  if (isHoliday) {
+    return {
+      isOpen: false,
+      isPreOpen: false,
+      isWeekend: false,
+      statusLabel: 'MARKET CLOSED (HOLIDAY)',
+      detailText: 'NSE Trading Holiday · Showing Last Close',
+      istTimeLabel: `${istTimeLabel} IST`,
+    };
+  }
+
+  if (mins >= 9 * 60 && mins < 9 * 60 + 15) {
+    return {
+      isOpen: false,
+      isPreOpen: true,
+      isWeekend: false,
+      statusLabel: 'PRE-OPEN SESSION',
+      detailText: 'NSE Pre-Open (09:00–09:15 IST) · Live opens 09:15',
+      istTimeLabel: `${istTimeLabel} IST`,
+    };
+  }
+
+  if (mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30) {
+    return {
+      isOpen: true,
+      isPreOpen: false,
+      isWeekend: false,
+      statusLabel: 'LIVE NSE AUTO-SCANNER (15s)',
+      detailText: 'NSE Market Open (09:15–15:30 IST)',
+      istTimeLabel: `${istTimeLabel} IST`,
+    };
+  }
+
+  return {
+    isOpen: false,
+    isPreOpen: false,
+    isWeekend: false,
+    statusLabel: 'MARKET CLOSED (AFTER HOURS)',
+    detailText: 'NSE Hours 09:15–15:30 IST · Showing Last Close',
+    istTimeLabel: `${istTimeLabel} IST`,
   };
 }
 
@@ -431,7 +512,6 @@ export function computeOptionBars(
     if (pendingOptBull !== null) {
       if (
         optRsiCrossDown ||
-        ob.close < ob.ema14 ||
         (ob.low < pendingOptBull.low && ob.open <= pendingOptBull.high)
       ) {
         pendingOptBull = null;
@@ -442,14 +522,14 @@ export function computeOptionBars(
     let optRsiSetupHigh: number | null = pendingOptBull ? pendingOptBull.high : null;
     let optRsiSlLevel: number | null = pendingOptBull ? pendingOptBull.low : null;
 
-    if (pendingOptBull !== null && ob.high > pendingOptBull.high && ob.close >= ob.ema14) {
+    if (pendingOptBull !== null && ob.high > pendingOptBull.high) {
       optRsiBullTrigger = true;
       optRsiSetupHigh = pendingOptBull.high;
       optRsiSlLevel = pendingOptBull.low;
       pendingOptBull = null;
     }
 
-    if (optRsiCrossUp && ob.close >= ob.ema14) {
+    if (optRsiCrossUp) {
       pendingOptBull = { high: ob.high, low: ob.low };
       if (!optRsiBullTrigger) {
         optRsiSetupHigh = ob.high;
@@ -827,6 +907,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
 
     return {
       ...c,
+      isClosed: c.isClosed !== false,
       isDayFirstCandle: c.time.endsWith('09:15'),
       ema9: Number(ema9[i].toFixed(2)),
       ema14: Number(ema14[i].toFixed(2)),
@@ -874,6 +955,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
 
   return preliminary.map((bar, i) => {
     const prev = i > 0 ? preliminary[i - 1] : null;
+    const barClosed = bar.isClosed !== false;
     const freshCrossoverBull =
       bar.emaCrossUp && bar.stGreen && (!cfg.requireEma71Filter || bar.close > bar.ema71);
     const freshCrossoverBear =
@@ -887,30 +969,41 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
     const dayFirstBear =
       cfg.checkFromDayFirstCandle && bar.isDayFirstCandle && bar.bearAligned;
 
-    const bullTrigger = freshCrossoverBull || stCatchupBull || dayFirstBull;
-    const bearTrigger = freshCrossoverBear || stCatchupBear || dayFirstBear;
+    const rawBullSetup = freshCrossoverBull || stCatchupBull || dayFirstBull;
+    const rawBearSetup = freshCrossoverBear || stCatchupBear || dayFirstBear;
 
-    let triggerReason = 'Awaiting EMA 9/21 crossover + dual SuperTrend confirmation';
-    if (bullTrigger) {
-      if (freshCrossoverBull) {
-        triggerReason = `EMA 9 crossed above EMA 21 AND ST(21,1) & ST(14,2) GREEN (${bar.time})`;
-      } else if (dayFirstBull) {
-        triggerReason = `Day 1st Candle (${bar.time}): EMA 9 > EMA 21 & Dual SuperTrend GREEN`;
+    const bullTrigger = barClosed && rawBullSetup;
+    const bearTrigger = barClosed && rawBearSetup;
+
+    let triggerReason = 'Awaiting closed candle with EMA 9/21 + SuperTrend confirmation';
+    if (!barClosed) {
+      if (rawBullSetup || bar.bullAligned) {
+        triggerReason = `Forming 15m candle (${bar.time}) showing Bullish EMA + SuperTrend — wait for candle close`;
+      } else if (rawBearSetup || bar.bearAligned) {
+        triggerReason = `Forming 15m candle (${bar.time}) showing Bearish EMA + SuperTrend — wait for candle close`;
       } else {
-        triggerReason = `EMA 9 > EMA 21 active & SuperTrend flipped GREEN (${bar.time})`;
+        triggerReason = `Forming 15m candle (${bar.time}) — waiting for close + SuperTrend signal`;
+      }
+    } else if (bullTrigger) {
+      if (freshCrossoverBull) {
+        triggerReason = `Closed candle (${bar.time}): EMA 9 crossed above EMA 21 AND ST(21,1) & ST(14,2) GREEN`;
+      } else if (dayFirstBull) {
+        triggerReason = `Closed 1st Candle (${bar.time}): EMA 9 > EMA 21 & Dual SuperTrend GREEN`;
+      } else {
+        triggerReason = `Closed candle (${bar.time}): EMA 9 > EMA 21 & SuperTrend flipped GREEN`;
       }
     } else if (bearTrigger) {
       if (freshCrossoverBear) {
-        triggerReason = `EMA 9 crossed below EMA 21 AND ST(21,1) & ST(14,2) RED (${bar.time})`;
+        triggerReason = `Closed candle (${bar.time}): EMA 9 crossed below EMA 21 AND ST(21,1) & ST(14,2) RED`;
       } else if (dayFirstBear) {
-        triggerReason = `Day 1st Candle (${bar.time}): EMA 9 < EMA 21 & Dual SuperTrend RED`;
+        triggerReason = `Closed 1st Candle (${bar.time}): EMA 9 < EMA 21 & Dual SuperTrend RED`;
       } else {
-        triggerReason = `EMA 9 < EMA 21 active & SuperTrend flipped RED (${bar.time})`;
+        triggerReason = `Closed candle (${bar.time}): EMA 9 < EMA 21 & SuperTrend flipped RED`;
       }
     } else if (bar.bullAligned) {
-      triggerReason = 'EMA 9 > EMA 21 & Dual SuperTrend GREEN active';
+      triggerReason = 'EMA 9 > EMA 21 & Dual SuperTrend GREEN active (awaiting fresh closed trigger)';
     } else if (bar.bearAligned) {
-      triggerReason = 'EMA 9 < EMA 21 & Dual SuperTrend RED active';
+      triggerReason = 'EMA 9 < EMA 21 & Dual SuperTrend RED active (awaiting fresh closed trigger)';
     }
 
     // Keltner Channel (50, 1) + Volume + High/Low Break Trigger
@@ -955,12 +1048,10 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       kcReason = `Below KC Lower (${bar.kcLower.toFixed(1)}) · Waiting for Vol >= ${cfg.kcVolumeMult}x SMA`;
     }
 
-    // RSI(4) + WMA(21) Oscillator Crossover + EMA(14) Trend Filter + Same-Candle High/Low Trigger & SL
-    // Rule: No CE trade if price is below EMA(14); No PE trade if price is above EMA(14)
+    // RSI(4) + WMA(21) Oscillator Crossover + Same-Candle High/Low Trigger & SL (Pure RSI/WMA, no EMA14 gate)
     if (pendingRsiBull !== null) {
       if (
         bar.rsiCrossDown ||
-        bar.close < bar.ema14 ||
         (bar.low < pendingRsiBull.low && bar.open <= pendingRsiBull.high)
       ) {
         pendingRsiBull = null;
@@ -969,7 +1060,6 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
     if (pendingRsiBear !== null) {
       if (
         bar.rsiCrossUp ||
-        bar.close > bar.ema14 ||
         (bar.high > pendingRsiBear.high && bar.open >= pendingRsiBear.low)
       ) {
         pendingRsiBear = null;
@@ -987,52 +1077,42 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
         : null;
     let rsiReason =
       bar.rsi4 >= bar.rsiWma21
-        ? `Spot ${bar.close.toFixed(1)} ${bar.close >= bar.ema14 ? '>=' : '<'} EMA14 ${bar.ema14.toFixed(1)} · RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(1)} > WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(1)}`
-        : `Spot ${bar.close.toFixed(1)} ${bar.close <= bar.ema14 ? '<=' : '>'} EMA14 ${bar.ema14.toFixed(1)} · RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(1)} < WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(1)}`;
+        ? `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(1)} > WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(1)} · Bullish Momentum`
+        : `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(1)} < WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(1)} · Bearish Momentum`;
 
-    if (pendingRsiBull !== null && bar.high > pendingRsiBull.high && bar.close >= bar.ema14) {
+    if (pendingRsiBull !== null && bar.high > pendingRsiBull.high) {
       rsiBullTrigger = true;
       rsiSetupHigh = pendingRsiBull.high;
       rsiSetupLow = pendingRsiBull.low;
       rsiSlLevel = pendingRsiBull.low;
-      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} (> EMA14 ${bar.ema14.toFixed(1)}) · BUY ATM CE (SL ${pendingRsiBull.low.toFixed(1)})`;
+      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} · BUY ATM CE (SL ${pendingRsiBull.low.toFixed(1)})`;
       pendingRsiBull = null;
-    } else if (pendingRsiBear !== null && bar.low < pendingRsiBear.low && bar.close <= bar.ema14) {
+    } else if (pendingRsiBear !== null && bar.low < pendingRsiBear.low) {
       rsiBearTrigger = true;
       rsiSetupHigh = pendingRsiBear.high;
       rsiSetupLow = pendingRsiBear.low;
       rsiSlLevel = pendingRsiBear.high;
-      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} (< EMA14 ${bar.ema14.toFixed(1)}) · BUY ATM PE (SL ${pendingRsiBear.high.toFixed(1)})`;
+      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} · BUY ATM PE (SL ${pendingRsiBear.high.toFixed(1)})`;
       pendingRsiBear = null;
     }
 
     if (bar.rsiCrossUp) {
       pendingRsiBear = null;
-      if (bar.close >= bar.ema14) {
-        pendingRsiBull = { high: bar.high, low: bar.low, time: bar.time };
-        if (!rsiBullTrigger) {
-          rsiSetupHigh = bar.high;
-          rsiSetupLow = bar.low;
-          rsiSlLevel = bar.low;
-          rsiReason = `RSI(${cfg.rsiPeriod}) > WMA(${cfg.rsiWmaPeriod}) & Spot >= EMA14 (${bar.ema14.toFixed(1)}) · ARMED CE High > ${bar.high.toFixed(1)} (SL ${bar.low.toFixed(1)})`;
-        }
-      } else {
-        pendingRsiBull = null;
-        rsiReason = `RSI(${cfg.rsiPeriod}) crossed UP, blocked: Spot ${bar.close.toFixed(1)} < EMA14 ${bar.ema14.toFixed(1)} (No CE)`;
+      pendingRsiBull = { high: bar.high, low: bar.low, time: bar.time };
+      if (!rsiBullTrigger) {
+        rsiSetupHigh = bar.high;
+        rsiSetupLow = bar.low;
+        rsiSlLevel = bar.low;
+        rsiReason = `RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · ARMED CE High > ${bar.high.toFixed(1)} (SL ${bar.low.toFixed(1)})`;
       }
     } else if (bar.rsiCrossDown) {
       pendingRsiBull = null;
-      if (bar.close <= bar.ema14) {
-        pendingRsiBear = { high: bar.high, low: bar.low, time: bar.time };
-        if (!rsiBearTrigger) {
-          rsiSetupHigh = bar.high;
-          rsiSetupLow = bar.low;
-          rsiSlLevel = bar.high;
-          rsiReason = `RSI(${cfg.rsiPeriod}) < WMA(${cfg.rsiWmaPeriod}) & Spot <= EMA14 (${bar.ema14.toFixed(1)}) · ARMED PE Low < ${bar.low.toFixed(1)} (SL ${bar.high.toFixed(1)})`;
-        }
-      } else {
-        pendingRsiBear = null;
-        rsiReason = `RSI(${cfg.rsiPeriod}) crossed DOWN, blocked: Spot ${bar.close.toFixed(1)} > EMA14 ${bar.ema14.toFixed(1)} (No PE)`;
+      pendingRsiBear = { high: bar.high, low: bar.low, time: bar.time };
+      if (!rsiBearTrigger) {
+        rsiSetupHigh = bar.high;
+        rsiSetupLow = bar.low;
+        rsiSlLevel = bar.high;
+        rsiReason = `RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · ARMED PE Low < ${bar.low.toFixed(1)} (SL ${bar.high.toFixed(1)})`;
       }
     }
 
@@ -1252,11 +1332,11 @@ export function scanRsiWmaScanner(
     if (activeState !== null) {
       const currState: RsiActiveState = activeState;
       if (currState.direction === 'CE') {
-        if (b.low < currState.slSpot || b.rsiCrossDown || b.close < b.ema14) {
+        if (b.low < currState.slSpot || b.rsiCrossDown) {
           activeState = null;
         }
       } else {
-        if (b.high > currState.slSpot || b.rsiCrossUp || b.close > b.ema14) {
+        if (b.high > currState.slSpot || b.rsiCrossUp) {
           activeState = null;
         }
       }
@@ -1287,7 +1367,7 @@ export function scanRsiWmaScanner(
         slSpot: b.rsiSlLevel,
         triggerLevel: b.rsiSetupLow,
       };
-    } else if (b.rsiCrossUp && b.close >= b.ema14) {
+    } else if (b.rsiCrossUp) {
       activeState = {
         status: 'ARMED',
         direction: 'CE',
@@ -1297,7 +1377,7 @@ export function scanRsiWmaScanner(
         slSpot: b.low,
         triggerLevel: b.high,
       };
-    } else if (b.rsiCrossDown && b.close <= b.ema14) {
+    } else if (b.rsiCrossDown) {
       activeState = {
         status: 'ARMED',
         direction: 'PE',
@@ -1313,7 +1393,7 @@ export function scanRsiWmaScanner(
   const refBar = activeState?.bar ?? latestBar;
   const status: 'TRIGGERED' | 'ARMED' | 'WAIT' = activeState?.status ?? 'WAIT';
   const direction: 'CE' | 'PE' =
-    activeState?.direction ?? (latestBar.close >= latestBar.ema14 ? 'CE' : 'PE');
+    activeState?.direction ?? (latestBar.rsi4 >= latestBar.rsiWma21 ? 'CE' : 'PE');
 
   const entrySpot = activeState ? activeState.entrySpot : latestBar.close;
   const setupTriggerLevel = activeState ? activeState.triggerLevel : null;
@@ -1350,7 +1430,7 @@ export function scanRsiWmaScanner(
     spotTarget,
     reason:
       status === 'WAIT'
-        ? `Spot ${latestBar.close.toFixed(1)} ${latestBar.close >= latestBar.ema14 ? '>=' : '<'} EMA(14) ${latestBar.ema14.toFixed(1)} · Awaiting valid RSI(${cfg.rsiPeriod})/WMA(${cfg.rsiWmaPeriod}) crossover`
+        ? `RSI(${cfg.rsiPeriod}) ${latestBar.rsi4.toFixed(1)} vs WMA(${cfg.rsiWmaPeriod}) ${latestBar.rsiWma21.toFixed(1)} · Awaiting crossover`
         : refBar.rsiReason,
     latestBar,
   };
@@ -1410,13 +1490,7 @@ export function getRsiWmaChecklist(
 ): IndicatorCheck[] {
   return [
     {
-      label: 'EMA(14) Trend Filter (CE >= EMA14 / PE <= EMA14)',
-      bullish: bar.close >= bar.ema14,
-      bearish: bar.close < bar.ema14,
-      valueText: `Spot ${bar.close.toFixed(1)} vs EMA(14) ${bar.ema14.toFixed(1)} (${bar.close >= bar.ema14 ? 'CE Allowed · No PE' : 'PE Allowed · No CE'})`,
-    },
-    {
-      label: `RSI(${cfg.rsiPeriod}) vs WMA(${cfg.rsiWmaPeriod}) Oscillator`,
+      label: `RSI(${cfg.rsiPeriod}) vs WMA(${cfg.rsiWmaPeriod}) Oscillator (No EMA14 Filter)`,
       bullish: bar.rsi4 > bar.rsiWma21,
       bearish: bar.rsi4 < bar.rsiWma21,
       valueText: `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(2)} vs WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(2)} (${bar.rsiCrossUp ? 'CROSS UP' : bar.rsiCrossDown ? 'CROSS DOWN' : bar.rsi4 >= bar.rsiWma21 ? 'ABOVE' : 'BELOW'})`,
@@ -1439,12 +1513,203 @@ export function getRsiWmaChecklist(
   ];
 }
 
+export function scanBtstScanner(
+  bars: ComputedBar[],
+  cfg: StrategyConfig
+): BtstScanResult {
+  const latestBar = bars[bars.length - 1];
+  const dayPrefix = latestBar.time.split(' ')[0] ?? 'D1';
+  const dayBars = bars.filter((b) => b.time.startsWith(`${dayPrefix} `));
+
+  const latestHhmm = splitBarTime(latestBar.time).hhmm;
+  const inBtstWindow = latestHhmm >= '15:15' && latestHhmm <= '15:30';
+  const windowLabel =
+    latestHhmm >= '15:15' && latestHhmm <= '15:30'
+      ? '3:15 PM BTST ENTRY WINDOW'
+      : latestHhmm === '15:00'
+        ? '15:00 CANDLE (CLOSES AT 3:15 PM)'
+        : 'WAITING FOR 3:15 PM WINDOW';
+
+  // For BTST ONLY: we do NOT wait for High/Low breakout because 3:15 PM is the last candle before close.
+  // If an Armed crossover candle occurs on 15:00 (closes at 3:15 PM) or 15:15–15:30 (before market close),
+  // trigger immediately on the crossover without waiting for High/Low break.
+  let armed1500: {
+    direction: 'CE' | 'PE';
+    bar: ComputedBar;
+    slSpot: number;
+  } | null = null;
+
+  let btstTriggered: {
+    direction: 'CE' | 'PE';
+    bar: ComputedBar;
+    setupTime: string;
+    entrySpot: number;
+    slSpot: number;
+    triggerLevel: number | null;
+    reason: string;
+  } | null = null;
+
+  for (const b of dayBars) {
+    const { hhmm } = splitBarTime(b.time);
+
+    if (armed1500 !== null) {
+      if (armed1500.direction === 'CE' && b.rsiCrossDown) {
+        armed1500 = null;
+      } else if (armed1500.direction === 'PE' && b.rsiCrossUp) {
+        armed1500 = null;
+      }
+    }
+
+    if (hhmm === '15:00') {
+      if (b.rsiCrossUp) {
+        armed1500 = { direction: 'CE', bar: b, slSpot: b.low };
+      } else if (b.rsiCrossDown) {
+        armed1500 = { direction: 'PE', bar: b, slSpot: b.high };
+      }
+    }
+
+    if (hhmm >= '15:15' && hhmm <= '15:30') {
+      if (b.rsiCrossUp) {
+        btstTriggered = {
+          direction: 'CE',
+          bar: b,
+          setupTime: b.time,
+          entrySpot: b.close,
+          slSpot: b.low,
+          triggerLevel: b.close,
+          reason: `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · No H/L break wait · Place ATM+1 CE`,
+        };
+      } else if (b.rsiCrossDown) {
+        btstTriggered = {
+          direction: 'PE',
+          bar: b,
+          setupTime: b.time,
+          entrySpot: b.close,
+          slSpot: b.high,
+          triggerLevel: b.close,
+          reason: `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · No H/L break wait · Place ATM+1 PE`,
+        };
+      } else if (
+        btstTriggered === null &&
+        armed1500 !== null &&
+        ((armed1500.direction === 'CE' && b.rsi4 > b.rsiWma21) ||
+          (armed1500.direction === 'PE' && b.rsi4 < b.rsiWma21))
+      ) {
+        btstTriggered = {
+          direction: armed1500.direction,
+          bar: b,
+          setupTime: armed1500.bar.time,
+          entrySpot: b.close,
+          slSpot: armed1500.slSpot,
+          triggerLevel: armed1500.bar.close,
+          reason: `3:15 PM BTST Crossover Confirmed (${armed1500.bar.time} → ${b.time}): RSI(${cfg.rsiPeriod})/WMA(${cfg.rsiWmaPeriod}) Cross ${armed1500.direction === 'CE' ? 'Above' : 'Down'} · No H/L break wait · Place ATM+1 ${armed1500.direction}`,
+        };
+      }
+    }
+  }
+
+  let status: 'TRIGGERED' | 'ARMED' | 'WAIT' = 'WAIT';
+  let direction: 'CE' | 'PE' = latestBar.rsi4 >= latestBar.rsiWma21 ? 'CE' : 'PE';
+  let signalBar = latestBar;
+  let setupTime = latestBar.time;
+  let entrySpot = latestBar.close;
+  let setupTriggerLevel: number | null = null;
+  let spotSl = direction === 'CE' ? latestBar.low : latestBar.high;
+  let reason = `Awaiting 3:15 PM closing crossover on RSI(${cfg.rsiPeriod})/WMA(${cfg.rsiWmaPeriod}) — triggers ATM+1 CE/PE directly without H/L break wait`;
+
+  if (btstTriggered !== null) {
+    status = 'TRIGGERED';
+    direction = btstTriggered.direction;
+    signalBar = btstTriggered.bar;
+    setupTime = btstTriggered.setupTime;
+    entrySpot = btstTriggered.entrySpot;
+    setupTriggerLevel = btstTriggered.triggerLevel;
+    spotSl = btstTriggered.slSpot;
+    reason = btstTriggered.reason;
+  } else if (armed1500 !== null) {
+    status = 'ARMED';
+    direction = armed1500.direction;
+    signalBar = armed1500.bar;
+    setupTime = armed1500.bar.time;
+    entrySpot = armed1500.bar.close;
+    setupTriggerLevel = armed1500.bar.close;
+    spotSl = armed1500.slSpot;
+    reason = `15:00 Armed Crossover (${armed1500.bar.time}): RSI(${cfg.rsiPeriod}) crossed ${direction === 'CE' ? 'ABOVE' : 'BELOW'} WMA(${cfg.rsiWmaPeriod}) · Triggers ATM+1 ${direction} at 3:15 PM without H/L break wait`;
+  }
+
+  const spotRisk = Number(
+    Math.max(5, direction === 'CE' ? entrySpot - spotSl : spotSl - entrySpot).toFixed(2)
+  );
+  const spotTarget = Number(
+    (direction === 'CE' ? entrySpot + spotRisk * 2 : entrySpot - spotRisk * 2).toFixed(2)
+  );
+
+  return {
+    dayPrefix,
+    dayBars,
+    status,
+    direction,
+    inBtstWindow,
+    windowLabel,
+    signalTime: signalBar.time,
+    setupTime,
+    entrySpot,
+    setupTriggerLevel,
+    spotSl,
+    spotRisk,
+    spotTarget,
+    strikeOffset: 1,
+    reason,
+    latestBar,
+  };
+}
+
+export function getBtstChecklist(
+  bar: ComputedBar,
+  scan: BtstScanResult,
+  cfg: StrategyConfig
+): IndicatorCheck[] {
+  return [
+    {
+      label: 'BTST Closing Window (15:15 – 15:30 IST)',
+      bullish: scan.inBtstWindow && scan.direction === 'CE',
+      bearish: scan.inBtstWindow && scan.direction === 'PE',
+      valueText: scan.windowLabel,
+    },
+    {
+      label: `Basis RSI(${cfg.rsiPeriod}) & WMA(${cfg.rsiWmaPeriod}) Crossover (No EMA14 Filter)`,
+      bullish: bar.rsi4 > bar.rsiWma21,
+      bearish: bar.rsi4 < bar.rsiWma21,
+      valueText: `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(2)} vs WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(2)}`,
+    },
+    {
+      label: 'Direct Crossover Alert (No High / Low Breakout Wait)',
+      bullish: scan.status === 'TRIGGERED' && scan.direction === 'CE',
+      bearish: scan.status === 'TRIGGERED' && scan.direction === 'PE',
+      valueText:
+        scan.status === 'TRIGGERED'
+          ? `TRIGGERED: Cross ${scan.direction === 'CE' ? 'Above' : 'Down'} Happened → Place ATM+1 ${scan.direction}`
+          : scan.status === 'ARMED'
+            ? `ARMED (15:00 Cross ${scan.direction === 'CE' ? 'Above' : 'Down'}) → Ready for 3:15 PM Entry`
+            : 'Awaiting 3:15 PM RSI/WMA Crossover',
+    },
+    {
+      label: 'Strike Selection: ATM + 1 Step OTM (CE = ATM+50 / PE = ATM-50)',
+      bullish: scan.direction === 'CE',
+      bearish: scan.direction === 'PE',
+      valueText: `ATM + 1 ${scan.direction} · Exit Next Morning (09:15–09:30)`,
+    },
+  ];
+}
+
 export interface RealtimeEmaVerdict {
   status: 'BUY_CE' | 'BUY_PE' | 'WAIT';
   direction: 'CE' | 'PE';
   signalBar: ComputedBar;
   signalSpot: number;
   signalTime: string;
+  entryCandleClosed: boolean;
+  pendingClose: boolean;
   reason: string;
 }
 
@@ -1456,22 +1721,29 @@ export function scanDayFromFirstCandle(
   dayBars: ComputedBar[];
   firstTriggeredBar: ComputedBar | null;
   latestTriggeredBar: ComputedBar | null;
+  latestClosedBar: ComputedBar;
   latestBar: ComputedBar;
 } {
   const allBars = computeBars(candles, cfg);
   const latestBar = allBars[allBars.length - 1];
   const dayPrefix = latestBar.time.split(' ')[0] ?? 'D1';
   const dayBars = allBars.filter((b) => b.time.startsWith(`${dayPrefix} `));
+  const closedDayBars = dayBars.filter((b) => b.isClosed !== false);
+  const latestClosedBar =
+    closedDayBars[closedDayBars.length - 1] ??
+    [...allBars].reverse().find((b) => b.isClosed !== false) ??
+    latestBar;
   const firstTriggeredBar =
-    dayBars.find((b) => b.bullTrigger || b.bearTrigger) ?? null;
+    dayBars.find((b) => b.isClosed !== false && (b.bullTrigger || b.bearTrigger)) ?? null;
   const latestTriggeredBar =
-    [...dayBars].reverse().find((b) => b.bullTrigger || b.bearTrigger) ?? null;
+    [...dayBars].reverse().find((b) => b.isClosed !== false && (b.bullTrigger || b.bearTrigger)) ?? null;
 
   return {
     dayPrefix,
     dayBars,
     firstTriggeredBar,
     latestTriggeredBar,
+    latestClosedBar,
     latestBar,
   };
 }
@@ -1480,85 +1752,91 @@ export function getRealtimeEmaVerdict(scan: {
   dayBars: ComputedBar[];
   firstTriggeredBar: ComputedBar | null;
   latestTriggeredBar: ComputedBar | null;
+  latestClosedBar: ComputedBar;
   latestBar: ComputedBar;
 }): RealtimeEmaVerdict {
-  const { latestTriggeredBar, latestBar } = scan;
+  const { latestTriggeredBar, latestClosedBar, latestBar } = scan;
 
-  if (latestBar.bullTrigger) {
+  if (latestBar.isClosed !== false && latestBar.bullTrigger) {
     return {
       status: 'BUY_CE',
       direction: 'CE',
       signalBar: latestBar,
       signalSpot: latestBar.close,
       signalTime: latestBar.time,
+      entryCandleClosed: true,
+      pendingClose: false,
       reason: latestBar.triggerReason,
     };
   }
 
-  if (latestBar.bearTrigger) {
+  if (latestBar.isClosed !== false && latestBar.bearTrigger) {
     return {
       status: 'BUY_PE',
       direction: 'PE',
       signalBar: latestBar,
       signalSpot: latestBar.close,
       signalTime: latestBar.time,
+      entryCandleClosed: true,
+      pendingClose: false,
       reason: latestBar.triggerReason,
     };
   }
 
-  if (latestTriggeredBar) {
-    if (latestTriggeredBar.bullTrigger && latestBar.bullAligned) {
+  if (latestTriggeredBar && latestTriggeredBar.isClosed !== false) {
+    if (latestTriggeredBar.bullTrigger && latestClosedBar.bullAligned) {
       return {
         status: 'BUY_CE',
         direction: 'CE',
         signalBar: latestTriggeredBar,
         signalSpot: latestBar.close,
         signalTime: latestTriggeredBar.time,
-        reason: `${latestTriggeredBar.triggerReason} · Bullish trend active`,
+        entryCandleClosed: true,
+        pendingClose: false,
+        reason: `${latestTriggeredBar.triggerReason} · Closed entry active`,
       };
     }
-    if (latestTriggeredBar.bearTrigger && latestBar.bearAligned) {
+    if (latestTriggeredBar.bearTrigger && latestClosedBar.bearAligned) {
       return {
         status: 'BUY_PE',
         direction: 'PE',
         signalBar: latestTriggeredBar,
         signalSpot: latestBar.close,
         signalTime: latestTriggeredBar.time,
-        reason: `${latestTriggeredBar.triggerReason} · Bearish trend active`,
+        entryCandleClosed: true,
+        pendingClose: false,
+        reason: `${latestTriggeredBar.triggerReason} · Closed entry active`,
       };
     }
   }
 
-  if (latestBar.bullAligned) {
-    return {
-      status: 'BUY_CE',
-      direction: 'CE',
-      signalBar: latestBar,
-      signalSpot: latestBar.close,
-      signalTime: latestBar.time,
-      reason: latestBar.triggerReason,
-    };
-  }
+  const isForming = latestBar.isClosed === false;
+  const tentativeBull = isForming && latestBar.bullAligned;
+  const tentativeBear = isForming && latestBar.bearAligned;
+  const pendingClose = tentativeBull || tentativeBear;
+  const biasDir: 'CE' | 'PE' = tentativeBull
+    ? 'CE'
+    : tentativeBear
+      ? 'PE'
+      : latestBar.emaBear || latestBar.stFastDir === -1
+        ? 'PE'
+        : 'CE';
 
-  if (latestBar.bearAligned) {
-    return {
-      status: 'BUY_PE',
-      direction: 'PE',
-      signalBar: latestBar,
-      signalSpot: latestBar.close,
-      signalTime: latestBar.time,
-      reason: latestBar.triggerReason,
-    };
-  }
+  const waitReason = pendingClose
+    ? `Forming 15m candle (${latestBar.time}) showing ${tentativeBull ? 'Bullish' : 'Bearish'} EMA + SuperTrend signal — WAIT for candle close before entering`
+    : isForming
+      ? `Forming 15m candle (${latestBar.time}) — waiting for close + SuperTrend confirmation`
+      : latestBar.triggerReason;
 
-  const biasDir: 'CE' | 'PE' = latestBar.emaBear || latestBar.stFastDir === -1 ? 'PE' : 'CE';
   return {
     status: 'WAIT',
     direction: biasDir,
     signalBar: latestBar,
     signalSpot: latestBar.close,
     signalTime: latestBar.time,
-    reason: latestBar.triggerReason,
+    entryCandleClosed: false,
+    pendingClose,
+    reason: waitReason,
   };
 }
 
@@ -1945,7 +2223,7 @@ export function run60BarBacktest(
 }
 
 export function buildTodayTradesForScanner(params: {
-  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
   bars: ComputedBar[];
   cfg: StrategyConfig;
   liveChain?: Record<number, { ceLtp: number | null; peLtp: number | null }>;
@@ -2002,6 +2280,7 @@ export function buildTodayTradesForScanner(params: {
   let tradeNo = 0;
   let lastArmedCeTime = '';
   let lastArmedPeTime = '';
+  let btstEnteredToday = false;
 
   const finalizeTrade = (
     pos: ActiveTrade,
@@ -2066,7 +2345,7 @@ export function buildTodayTradesForScanner(params: {
     if (scannerName === 'Keltner (50,1)') {
       if (b.kcBullSetup) lastArmedCeTime = b.time;
       if (b.kcBearSetup) lastArmedPeTime = b.time;
-    } else if (scannerName === 'RSI(4)/WMA(21)') {
+    } else if (scannerName === 'RSI(4)/WMA(21)' || scannerName === 'BTST (3:15 PM)') {
       if (b.rsiCrossUp) lastArmedCeTime = b.time;
       if (b.rsiCrossDown) lastArmedPeTime = b.time;
     }
@@ -2104,7 +2383,7 @@ export function buildTodayTradesForScanner(params: {
           } else {
             stillOpen.push(pos);
           }
-        } else if (scannerName === 'RSI(4)/WMA(21)') {
+        } else if (scannerName === 'RSI(4)/WMA(21)' || scannerName === 'BTST (3:15 PM)') {
           // Rule: Target 1:2; whenever 1:1 is crossed trail SL to 50% of 1:1 (+0.5R);
           // when 1:2 is reached trail SL to 1:1.5 (+1.5R) and keep riding until TSL hit.
           const prevTsl = pos.optionTslValue;
@@ -2230,21 +2509,58 @@ export function buildTodayTradesForScanner(params: {
           : b.close;
       spotSl = b.rsiSlLevel ?? (direction === 'CE' ? b.low : b.high);
       reason = b.rsiReason;
+    } else if (scannerName === 'BTST (3:15 PM)' && !btstEnteredToday) {
+      const { hhmm } = splitBarTime(b.time);
+      const prevDayBar = i > 0 ? dayBars[i - 1] : null;
+      const prev1500CrossUp =
+        prevDayBar !== null && splitBarTime(prevDayBar.time).hhmm === '15:00' && prevDayBar.rsiCrossUp;
+      const prev1500CrossDown =
+        prevDayBar !== null && splitBarTime(prevDayBar.time).hhmm === '15:00' && prevDayBar.rsiCrossDown;
+
+      if (hhmm >= '15:15' && hhmm <= '15:30') {
+        if (b.rsiCrossUp) {
+          triggered = true;
+          direction = 'CE';
+          entrySpot = b.close;
+          spotSl = b.low;
+          reason = `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · No H/L wait · Place ATM+1 CE`;
+        } else if (b.rsiCrossDown) {
+          triggered = true;
+          direction = 'PE';
+          entrySpot = b.close;
+          spotSl = b.high;
+          reason = `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · No H/L wait · Place ATM+1 PE`;
+        } else if (prev1500CrossUp && prevDayBar && b.rsi4 > b.rsiWma21) {
+          triggered = true;
+          direction = 'CE';
+          entrySpot = b.close;
+          spotSl = prevDayBar.low;
+          reason = `3:15 PM BTST Crossover Confirmed (${prevDayBar.time} → ${b.time}): Cross Above without H/L wait · Place ATM+1 CE`;
+        } else if (prev1500CrossDown && prevDayBar && b.rsi4 < b.rsiWma21) {
+          triggered = true;
+          direction = 'PE';
+          entrySpot = b.close;
+          spotSl = prevDayBar.high;
+          reason = `3:15 PM BTST Crossover Confirmed (${prevDayBar.time} → ${b.time}): Cross Down without H/L wait · Place ATM+1 PE`;
+        }
+      }
     }
 
     if (triggered) {
+      if (scannerName === 'BTST (3:15 PM)') btstEnteredToday = true;
+      const effectiveOffset = scannerName === 'BTST (3:15 PM)' ? 1 : cfg.strikeOffset;
       const expInfo = getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveExpiryIso);
       const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
       const strike =
         direction === 'CE'
-          ? atm + cfg.strikeOffset * cfg.strikeStep
-          : atm - cfg.strikeOffset * cfg.strikeStep;
+          ? atm + effectiveOffset * cfg.strikeStep
+          : atm - effectiveOffset * cfg.strikeStep;
       const optEntry = mapOptPrice(entrySpot, strike, direction, expInfo.dteDays);
       const contract = formatFyersOptionSymbol(
         entrySpot,
         direction,
         cfg.strikeStep,
-        cfg.strikeOffset,
+        effectiveOffset,
         cfg.lotSize,
         cfg.lots,
         cfg.estimatedAtmPremium,
@@ -2716,36 +3032,37 @@ export function classifySpotMarketRegime(
   };
 }
 
-export function generateSixMonthFallbackCandles(): Candle[] {
+export function generateOneYearFallbackCandles(): Candle[] {
   const candles: Candle[] = [];
-  const monthNames = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
-  let price = 23850;
+  const monthNames = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
+  let price = 23450;
   let dayCount = 0;
 
-  for (let m = 0; m < 6; m++) {
+  for (let m = 0; m < 12; m++) {
     const daysInMonth = 21;
+    const yearTag = m === 0 ? '25' : '26';
     for (let d = 0; d < daysInMonth; d++) {
       dayCount += 1;
       const dayNum = String(d + 1).padStart(2, '0');
-      const dayTag = `${dayNum} ${monthNames[m]} 26`;
+      const dayTag = `${dayNum} ${monthNames[m]} ${yearTag}`;
       const dayRegime = (dayCount + m) % 5; // 0,1 = bull trend; 2 = sideways; 3,4 = bear/reversal
 
-      for (let b = 0; b < 25; b++) {
+      for (let b = 0; b < 26; b++) {
         const totalMins = 9 * 60 + 15 + b * 15;
         const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
         const mm = String(totalMins % 60).padStart(2, '0');
 
-        const wave = Math.sin((dayCount * 25 + b) * 0.27);
+        const wave = Math.sin((dayCount * 26 + b) * 0.27);
         const micro = Math.cos((b * 3 + d) * 0.85);
         let drift = 0;
         if (dayRegime === 0 || dayRegime === 1) {
-          drift = 5.5 + wave * 14 + micro * 8;
+          drift = 5.2 + wave * 14 + micro * 8;
         } else if (dayRegime === 2) {
           drift = wave * 9 + micro * 7;
         } else if (dayRegime === 3) {
-          drift = -5.2 + wave * 14 + micro * 8;
+          drift = -4.9 + wave * 14 + micro * 8;
         } else {
-          drift = (b < 11 ? 6 : -7.5) + wave * 12 + micro * 7;
+          drift = (b < 12 ? 5.8 : -7.2) + wave * 12 + micro * 7;
         }
 
         const open = Number(price.toFixed(2));
@@ -2773,6 +3090,8 @@ export function generateSixMonthFallbackCandles(): Candle[] {
   }
   return candles;
 }
+
+export const generateSixMonthFallbackCandles = generateOneYearFallbackCandles;
 
 function precomputeSpotRegimeLabels(bars: ComputedBar[]): SpotRegimeLabel[] {
   const n = bars.length;
@@ -2999,6 +3318,8 @@ function runSingleScannerSixMonth(
 
   let openPositions: OpenPos[] = [];
   let tradeNo = 0;
+  const isBtstScanner = scannerName === 'BTST (3:15 PM)';
+  const btstEnteredDays = new Set<string>();
 
   const mapOpt = (spot: number, entrySpot: number, entryOpt: number, dir: 'CE' | 'PE') => {
     const diff = dir === 'CE' ? spot - entrySpot : entrySpot - spot;
@@ -3012,8 +3333,8 @@ function runSingleScannerSixMonth(
     const nextDayStarts =
       i > warmup && splitBarTime(allBars[i - 1].time).dayKey !== dayKey;
 
-    // Force close any stray open position at day change
-    if (nextDayStarts && openPositions.length > 0) {
+    // Force close any stray intraday open position at day change (BTST carries overnight to next morning)
+    if (nextDayStarts && openPositions.length > 0 && !isBtstScanner) {
       const prevBar = allBars[i - 1];
       for (const pos of openPositions) {
         const optExit = mapOpt(prevBar.close, pos.entrySpot, pos.optionEntry, pos.direction);
@@ -3048,66 +3369,133 @@ function runSingleScannerSixMonth(
     const remaining: OpenPos[] = [];
     for (const pos of openPositions) {
       const isCe = pos.direction === 'CE';
-      const optHigh = mapOpt(isCe ? b.high : b.low, pos.entrySpot, pos.optionEntry, pos.direction);
-      const optLow = mapOpt(isCe ? b.low : b.high, pos.entrySpot, pos.optionEntry, pos.direction);
-      const optClose = mapOpt(b.close, pos.entrySpot, pos.optionEntry, pos.direction);
-      pos.highSinceEntry = Math.max(pos.highSinceEntry, optHigh);
 
+      let optHigh: number;
+      let optLow: number;
+      let optClose: number;
       let exitTriggered = false;
-      let exitPrice = optClose;
+      let exitPrice = 0;
       let exitReason = '';
 
-      if (scannerName === 'EMA+ST') {
-        const riskEval = evaluateOptionRiskTs({
-          optionType: pos.direction,
-          entryPrice: pos.optionEntry,
-          initialSl: pos.optionInitialSl,
-          trailingSl: pos.optionTsl,
-          highSinceEntry: pos.highSinceEntry,
-          target120Alerted: pos.target120Alerted,
-          optionHigh: optHigh,
-          optionLow: optLow,
-          optionClose: optClose,
-          st1Green: b.stFastDir === 1,
-          cfg,
-        });
-        pos.highSinceEntry = riskEval.newHighSinceEntry;
-        pos.optionTsl = riskEval.newTrailingSl;
-        if (riskEval.target120Milestone) pos.target120Alerted = true;
-        if (riskEval.exitTriggered) {
-          exitTriggered = true;
-          exitPrice = riskEval.exitPrice ?? optClose;
-          exitReason = riskEval.exitReason;
-        }
-      } else {
-        // Keltner & RSI/WMA dynamic TSL rules:
-        // Hit 1:1 -> TSL moves to 50% of 1:1 (+0.5R)
-        // Hit 1:2 -> TSL moves to 1:1.5 (+1.5R) or target exit at 1:2 (+2.0R)
-        const oneToOneVal = Number((pos.optionEntry + pos.optRiskPts).toFixed(2));
-        const tslAt1R = Number((pos.optionEntry + pos.optRiskPts * 0.5).toFixed(2));
-        const tslAt2R = Number((pos.optionEntry + pos.optRiskPts * 1.5).toFixed(2));
+      if (isBtstScanner) {
+        const isNextDay = pos.dayKey !== dayKey;
+        const holdDte = isNextDay ? 2.25 : 3.0;
+        const optOpen = estimateOptionPremium(
+          b.open,
+          pos.atmStrike,
+          pos.direction,
+          holdDte,
+          cfg.impliedVolatility
+        );
+        optHigh = estimateOptionPremium(
+          isCe ? b.high : b.low,
+          pos.atmStrike,
+          pos.direction,
+          holdDte,
+          cfg.impliedVolatility
+        );
+        optLow = estimateOptionPremium(
+          isCe ? b.low : b.high,
+          pos.atmStrike,
+          pos.direction,
+          holdDte,
+          cfg.impliedVolatility
+        );
+        optClose = estimateOptionPremium(
+          b.close,
+          pos.atmStrike,
+          pos.direction,
+          holdDte,
+          cfg.impliedVolatility
+        );
+        pos.highSinceEntry = Math.max(pos.highSinceEntry, optHigh, optOpen);
 
-        if (optLow <= pos.optionTsl) {
-          exitTriggered = true;
-          exitPrice = pos.optionTsl;
-          exitReason =
-            pos.optionTsl > pos.optionInitialSl + 0.2 ? 'TSL_EXIT' : 'SL_HIT';
-        } else {
-          if (optHigh >= pos.optionTarget) {
-            pos.optionTsl = Math.max(pos.optionTsl, tslAt2R);
+        if (isNextDay) {
+          if (optOpen <= pos.optionTsl) {
+            exitTriggered = true;
+            exitPrice = optOpen;
+            exitReason = 'BTST_GAP_SL';
+          } else if (optOpen >= pos.optionTarget) {
+            exitTriggered = true;
+            exitPrice = optOpen;
+            exitReason = 'BTST_GAP_TARGET';
+          } else if (optLow <= pos.optionTsl) {
+            exitTriggered = true;
+            exitPrice = pos.optionTsl;
+            exitReason = 'BTST_MORNING_SL';
+          } else if (optHigh >= pos.optionTarget) {
             exitTriggered = true;
             exitPrice = pos.optionTarget;
-            exitReason = 'TARGET_1_2_HIT';
-          } else if (optHigh >= oneToOneVal) {
-            pos.optionTsl = Math.max(pos.optionTsl, tslAt1R);
+            exitReason = 'BTST_MORNING_TARGET';
+          } else if (hhmm >= '09:30' || i === allBars.length - 1) {
+            exitTriggered = true;
+            exitPrice = optClose;
+            exitReason = 'BTST_0930_EXIT';
+          }
+        } else if (i === allBars.length - 1) {
+          exitTriggered = true;
+          exitPrice = optClose;
+          exitReason = 'END_OF_BACKTEST';
+        }
+      } else {
+        optHigh = mapOpt(isCe ? b.high : b.low, pos.entrySpot, pos.optionEntry, pos.direction);
+        optLow = mapOpt(isCe ? b.low : b.high, pos.entrySpot, pos.optionEntry, pos.direction);
+        optClose = mapOpt(b.close, pos.entrySpot, pos.optionEntry, pos.direction);
+        pos.highSinceEntry = Math.max(pos.highSinceEntry, optHigh);
+        exitPrice = optClose;
+
+        if (scannerName === 'EMA+ST') {
+          const riskEval = evaluateOptionRiskTs({
+            optionType: pos.direction,
+            entryPrice: pos.optionEntry,
+            initialSl: pos.optionInitialSl,
+            trailingSl: pos.optionTsl,
+            highSinceEntry: pos.highSinceEntry,
+            target120Alerted: pos.target120Alerted,
+            optionHigh: optHigh,
+            optionLow: optLow,
+            optionClose: optClose,
+            st1Green: b.stFastDir === 1,
+            cfg,
+          });
+          pos.highSinceEntry = riskEval.newHighSinceEntry;
+          pos.optionTsl = riskEval.newTrailingSl;
+          if (riskEval.target120Milestone) pos.target120Alerted = true;
+          if (riskEval.exitTriggered) {
+            exitTriggered = true;
+            exitPrice = riskEval.exitPrice ?? optClose;
+            exitReason = riskEval.exitReason;
+          }
+        } else {
+          // Keltner & RSI/WMA dynamic TSL rules:
+          // Hit 1:1 -> TSL moves to 50% of 1:1 (+0.5R)
+          // Hit 1:2 -> TSL moves to 1:1.5 (+1.5R) or target exit at 1:2 (+2.0R)
+          const oneToOneVal = Number((pos.optionEntry + pos.optRiskPts).toFixed(2));
+          const tslAt1R = Number((pos.optionEntry + pos.optRiskPts * 0.5).toFixed(2));
+          const tslAt2R = Number((pos.optionEntry + pos.optRiskPts * 1.5).toFixed(2));
+
+          if (optLow <= pos.optionTsl) {
+            exitTriggered = true;
+            exitPrice = pos.optionTsl;
+            exitReason =
+              pos.optionTsl > pos.optionInitialSl + 0.2 ? 'TSL_EXIT' : 'SL_HIT';
+          } else {
+            if (optHigh >= pos.optionTarget) {
+              pos.optionTsl = Math.max(pos.optionTsl, tslAt2R);
+              exitTriggered = true;
+              exitPrice = pos.optionTarget;
+              exitReason = 'TARGET_1_2_HIT';
+            } else if (optHigh >= oneToOneVal) {
+              pos.optionTsl = Math.max(pos.optionTsl, tslAt1R);
+            }
           }
         }
-      }
 
-      if (!exitTriggered && (isEodBar || i === allBars.length - 1)) {
-        exitTriggered = true;
-        exitPrice = optClose;
-        exitReason = isEodBar ? 'EOD_1515_EXIT' : 'END_OF_BACKTEST';
+        if (!exitTriggered && (isEodBar || i === allBars.length - 1)) {
+          exitTriggered = true;
+          exitPrice = optClose;
+          exitReason = isEodBar ? 'EOD_1515_EXIT' : 'END_OF_BACKTEST';
+        }
       }
 
       if (exitTriggered) {
@@ -3140,13 +3528,20 @@ function runSingleScannerSixMonth(
     }
     openPositions = remaining;
 
-    // Check fresh intraday entry (09:15 to 15:00 IST)
-    if (hhmm > cfg.entryEndHhmm || i >= allBars.length - 1) continue;
-    const allowNewEntry =
-      scannerName === 'RSI(4)/WMA(21)'
-        ? openPositions.length < 2
-        : openPositions.length === 0;
-    if (!allowNewEntry) continue;
+    if (i >= allBars.length - 1) continue;
+
+    if (isBtstScanner) {
+      if (hhmm < '15:15' || hhmm > '15:30') continue;
+      if (openPositions.length > 0 || btstEnteredDays.has(dayKey)) continue;
+    } else {
+      // Intraday entry window (09:15 to 15:00 IST)
+      if (hhmm > cfg.entryEndHhmm) continue;
+      const allowNewEntry =
+        scannerName === 'RSI(4)/WMA(21)'
+          ? openPositions.length < 2
+          : openPositions.length === 0;
+      if (!allowNewEntry) continue;
+    }
 
     let triggered = false;
     let direction: 'CE' | 'PE' = 'CE';
@@ -3181,6 +3576,45 @@ function runSingleScannerSixMonth(
           : b.close;
       spotSl = b.rsiSlLevel ?? (direction === 'CE' ? b.low : b.high);
       logicReason = b.rsiReason;
+    } else if (isBtstScanner) {
+      const prevBarSameDay =
+        i > warmup && splitBarTime(allBars[i - 1].time).dayKey === dayKey
+          ? allBars[i - 1]
+          : null;
+      const prev1500Up =
+        prevBarSameDay !== null &&
+        splitBarTime(prevBarSameDay.time).hhmm === '15:00' &&
+        prevBarSameDay.rsiCrossUp;
+      const prev1500Down =
+        prevBarSameDay !== null &&
+        splitBarTime(prevBarSameDay.time).hhmm === '15:00' &&
+        prevBarSameDay.rsiCrossDown;
+
+      if (b.rsiCrossUp) {
+        triggered = true;
+        direction = 'CE';
+        entrySpot = b.close;
+        spotSl = b.low;
+        logicReason = `3:15 PM BTST Crossover Happened (${b.time}): Cross Above -> ATM+1 CE (No H/L wait)`;
+      } else if (b.rsiCrossDown) {
+        triggered = true;
+        direction = 'PE';
+        entrySpot = b.close;
+        spotSl = b.high;
+        logicReason = `3:15 PM BTST Crossover Happened (${b.time}): Cross Down -> ATM+1 PE (No H/L wait)`;
+      } else if (prev1500Up && prevBarSameDay && b.rsi4 > b.rsiWma21) {
+        triggered = true;
+        direction = 'CE';
+        entrySpot = b.close;
+        spotSl = prevBarSameDay.low;
+        logicReason = `3:15 PM BTST Crossover Confirmed (${prevBarSameDay.time} → ${b.time}): Cross Above -> ATM+1 CE (No H/L wait)`;
+      } else if (prev1500Down && prevBarSameDay && b.rsi4 < b.rsiWma21) {
+        triggered = true;
+        direction = 'PE';
+        entrySpot = b.close;
+        spotSl = prevBarSameDay.high;
+        logicReason = `3:15 PM BTST Crossover Confirmed (${prevBarSameDay.time} → ${b.time}): Cross Down -> ATM+1 PE (No H/L wait)`;
+      }
     }
 
     if (!triggered) continue;
@@ -3191,11 +3625,14 @@ function runSingleScannerSixMonth(
       if (direction === 'PE' && reg !== 'TRENDING_BEARISH') continue;
     }
 
+    if (isBtstScanner) btstEnteredDays.add(dayKey);
+
+    const effectiveOffset = isBtstScanner ? 1 : cfg.strikeOffset;
     const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
     const strike =
       direction === 'CE'
-        ? atm + cfg.strikeOffset * cfg.strikeStep
-        : atm - cfg.strikeOffset * cfg.strikeStep;
+        ? atm + effectiveOffset * cfg.strikeStep
+        : atm - effectiveOffset * cfg.strikeStep;
     const estEntry = estimateOptionPremium(entrySpot, strike, direction, 3, cfg.impliedVolatility);
 
     let optSl: number;
@@ -3450,6 +3887,13 @@ export function runMultiScannerSixMonthBacktest(
       ),
       'RSI(4)/WMA(21)': runSingleScannerSixMonth(
         'RSI(4)/WMA(21)',
+        allBars,
+        cfg,
+        regimeLabels,
+        applyRegimeGate
+      ),
+      'BTST (3:15 PM)': runSingleScannerSixMonth(
+        'BTST (3:15 PM)',
         allBars,
         cfg,
         regimeLabels,

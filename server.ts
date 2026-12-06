@@ -17,6 +17,8 @@ interface CandlePoint {
   low: number;
   close: number;
   volume: number;
+  ts?: number;
+  isClosed?: boolean;
 }
 
 interface OptionChainStrikeQuote {
@@ -125,6 +127,7 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
     throw new Error('No NIFTY 15m candles in feed');
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const out: CandlePoint[] = [];
   for (let i = 0; i < timestamps.length; i++) {
     const o = quote.open?.[i];
@@ -157,7 +160,12 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
       low: Number(l.toFixed(2)),
       close: Number(c.toFixed(2)),
       volume: mappedVol,
+      ts,
+      isClosed: nowSec >= ts + 900,
     });
+  }
+  for (let k = 0; k < out.length - 1; k++) {
+    out[k].isClosed = true;
   }
   return out;
 }
@@ -432,7 +440,7 @@ async function startServer() {
         return { label: `${get('day')} ${get('month')} ${get('year')} ${hhmm}`, hhmm };
       };
 
-      const fetchSeries = async (symbol: string, interval: '15m' | '60m', range: '60d' | '6mo') => {
+      const fetchSeries = async (symbol: string, interval: '15m' | '60m', range: '60d' | '1y') => {
         const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
           symbol
         )}?interval=${interval}&range=${range}`;
@@ -490,8 +498,8 @@ async function startServer() {
       const [idx15Res, vol15Res, idx60Res, vol60Res] = await Promise.allSettled([
         fetchSeries('^NSEI', '15m', '60d'),
         fetchSeries('NIFTYBEES.NS', '15m', '60d'),
-        fetchSeries('^NSEI', '60m', '6mo'),
-        fetchSeries('NIFTYBEES.NS', '60m', '6mo'),
+        fetchSeries('^NSEI', '60m', '1y'),
+        fetchSeries('NIFTYBEES.NS', '60m', '1y'),
       ]);
 
       const idx15 = idx15Res.status === 'fulfilled' ? idx15Res.value : [];
@@ -500,7 +508,7 @@ async function startServer() {
       const vol60 = vol60Res.status === 'fulfilled' ? vol60Res.value : [];
 
       if (idx15.length === 0 && idx60.length === 0) {
-        throw new Error('Unable to fetch 6-month NIFTY 50 history');
+        throw new Error('Unable to fetch 1-year NIFTY 50 history');
       }
 
       const vol15Map = new Map<number, number>();
@@ -569,7 +577,7 @@ async function startServer() {
 
       res.json({
         ok: true,
-        source: 'yahoo_6mo_hybrid_15m',
+        source: 'yahoo_1y_hybrid_15m',
         real15mCount: real15Bars.length,
         expanded60mCount: expandedBars.length,
         fromDate,
@@ -579,7 +587,7 @@ async function startServer() {
     } catch (err) {
       res.status(502).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to fetch 6-month NIFTY history',
+        error: err instanceof Error ? err.message : 'Unable to fetch 1-year NIFTY history',
       });
     }
   });

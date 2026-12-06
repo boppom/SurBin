@@ -5,6 +5,8 @@ interface CandlePoint {
   low: number;
   close: number;
   volume: number;
+  ts?: number;
+  isClosed?: boolean;
 }
 
 interface OptionChainStrikeQuote {
@@ -154,6 +156,7 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
     throw new Error('No NIFTY 15m candles in feed');
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
   const out: CandlePoint[] = [];
   for (let i = 0; i < timestamps.length; i++) {
     const o = quote.open?.[i];
@@ -186,7 +189,12 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
       low: Number(l.toFixed(2)),
       close: Number(c.toFixed(2)),
       volume: mappedVol,
+      ts,
+      isClosed: nowSec >= ts + 900,
     });
+  }
+  for (let k = 0; k < out.length - 1; k++) {
+    out[k].isClosed = true;
   }
   return out;
 }

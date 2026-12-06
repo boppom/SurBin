@@ -57,8 +57,8 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
     let max = -Infinity;
     let mVol = 1;
     for (const b of visibleBars) {
-      min = Math.min(min, b.low, b.ema14);
-      max = Math.max(max, b.high, b.ema14);
+      min = Math.min(min, b.low);
+      max = Math.max(max, b.high);
       mVol = Math.max(mVol, b.volume);
     }
     if (tradeLevels) {
@@ -89,17 +89,6 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
       ),
     };
   }, [visibleBars, tradeLevels]);
-
-  const ema14Path = useMemo(
-    () =>
-      visibleBars
-        .map(
-          (b, i) =>
-            `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(b.ema14).toFixed(1)}`
-        )
-        .join(' '),
-    [visibleBars, xScale, yScale]
-  );
 
   const makeRsiPath = (getter: (b: ComputedBar) => number) =>
     visibleBars
@@ -141,9 +130,6 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
-          <span className="text-orange-600 font-bold">
-            EMA(14) {activeBar?.ema14.toFixed(1)}
-          </span>
           <span className="text-violet-700 font-bold">
             RSI({rsiPeriod}) {activeBar?.rsi4.toFixed(2)}
           </span>
@@ -171,9 +157,9 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
             </span>
           </div>
           <span className="text-slate-600 font-semibold">
-            {activeBar && activeBar.close >= activeBar.ema14
-              ? 'Above EMA(14) · CE Valid'
-              : 'Below EMA(14) · PE Valid'}
+            {activeBar && activeBar.rsi4 >= activeBar.rsiWma21
+              ? `RSI(${rsiPeriod}) ≥ WMA(${rsiWmaPeriod}) · Bullish Bias`
+              : `RSI(${rsiPeriod}) < WMA(${rsiWmaPeriod}) · Bearish Bias`}
           </span>
         </div>
       )}
@@ -457,9 +443,6 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
             );
           })}
 
-          {/* EMA(14) Trend Filter Curve */}
-          <path d={ema14Path} fill="none" stroke="#EA580C" strokeWidth={1.9} />
-
           {/* RSI(4) Purple & WMA(21) Smooth Green Curves */}
           <path
             d={makeRsiPath((b) => b.rsi4)}
@@ -486,29 +469,9 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
             />
           )}
 
-          {/* Right Axis Live Price, EMA(14), RSI(4), and WMA(21) Value Badges */}
+          {/* Right Axis Live Price, RSI(4), and WMA(21) Value Badges */}
           {latestBar && (
             <g>
-              <rect
-                x={width - padRight + 4}
-                y={yScale(latestBar.ema14) - 9}
-                width={78}
-                height={18}
-                rx={4}
-                fill="#EA580C"
-              />
-              <text
-                x={width - padRight + 43}
-                y={yScale(latestBar.ema14) + 3.5}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="10"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {latestBar.ema14.toFixed(1)}
-              </text>
-
               <rect
                 x={width - padRight + 4}
                 y={yScale(latestBar.close) - 10}

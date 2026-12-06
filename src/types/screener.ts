@@ -62,9 +62,12 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  ts?: number;
+  isClosed?: boolean;
 }
 
 export interface ComputedBar extends Candle {
+  isClosed: boolean;
   isDayFirstCandle: boolean;
   ema9: number;
   ema14: number;
@@ -149,6 +152,34 @@ export interface RsiWmaScanResult {
   latestBar: ComputedBar;
 }
 
+export interface BtstScanResult {
+  dayPrefix: string;
+  dayBars: ComputedBar[];
+  status: 'TRIGGERED' | 'ARMED' | 'WAIT';
+  direction: 'CE' | 'PE';
+  inBtstWindow: boolean;
+  windowLabel: string;
+  signalTime: string;
+  setupTime: string;
+  entrySpot: number;
+  setupTriggerLevel: number | null;
+  spotSl: number;
+  spotRisk: number;
+  spotTarget: number;
+  strikeOffset: number;
+  reason: string;
+  latestBar: ComputedBar;
+}
+
+export interface NseMarketStatus {
+  isOpen: boolean;
+  isPreOpen: boolean;
+  isWeekend: boolean;
+  statusLabel: string;
+  detailText: string;
+  istTimeLabel: string;
+}
+
 export interface IndicatorCheck {
   label: string;
   bullish: boolean;
@@ -184,7 +215,7 @@ export interface OptionBar {
 
 export interface AlertOrder {
   orderId: string;
-  scannerName?: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  scannerName?: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
   timestamp: string;
   armedTime?: string;
   exitTime?: string;
@@ -220,7 +251,7 @@ export interface AlertOrder {
 
 export interface TodayTradeEntry {
   tradeNo: number;
-  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
   armedTime: string;
   entryTime: string;
   exitTime: string;
@@ -335,7 +366,11 @@ export interface SpotRegimeAssessment {
   atrExpanding: boolean;
 }
 
-export type ScannerBacktestName = 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+export type ScannerBacktestName =
+  | 'EMA+ST'
+  | 'Keltner (50,1)'
+  | 'RSI(4)/WMA(21)'
+  | 'BTST (3:15 PM)';
 
 export interface MonthlyBacktestStat {
   month: string;

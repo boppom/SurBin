@@ -67,7 +67,7 @@ function formatIstFullLabel(epochSec: number): {
 async function fetchYahooSeries(
   symbol: string,
   interval: '15m' | '60m',
-  range: '60d' | '6mo'
+  range: '60d' | '1y'
 ): Promise<Array<{ ts: number; open: number; high: number; low: number; close: number; volume: number }>> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
     symbol
@@ -187,8 +187,8 @@ async function fetchSixMonthNifty15m(): Promise<{
   const [idx15Res, vol15Res, idx60Res, vol60Res] = await Promise.allSettled([
     fetchYahooSeries('^NSEI', '15m', '60d'),
     fetchYahooSeries('NIFTYBEES.NS', '15m', '60d'),
-    fetchYahooSeries('^NSEI', '60m', '6mo'),
-    fetchYahooSeries('NIFTYBEES.NS', '60m', '6mo'),
+    fetchYahooSeries('^NSEI', '60m', '1y'),
+    fetchYahooSeries('NIFTYBEES.NS', '60m', '1y'),
   ]);
 
   const idx15 = idx15Res.status === 'fulfilled' ? idx15Res.value : [];
@@ -197,7 +197,7 @@ async function fetchSixMonthNifty15m(): Promise<{
   const vol60 = vol60Res.status === 'fulfilled' ? vol60Res.value : [];
 
   if (idx15.length === 0 && idx60.length === 0) {
-    throw new Error('Unable to fetch 6-month NIFTY 50 history from Yahoo Finance');
+    throw new Error('Unable to fetch 1-year NIFTY 50 history from Yahoo Finance');
   }
 
   const vol15Map = new Map<number, number>();
@@ -264,13 +264,13 @@ export default async function handler(
     const data = await fetchSixMonthNifty15m();
     res.status(200).json({
       ok: true,
-      source: 'yahoo_6mo_hybrid_15m',
+      source: 'yahoo_1y_hybrid_15m',
       ...data,
     });
   } catch (err) {
     res.status(502).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to fetch 6-month NIFTY history',
+      error: err instanceof Error ? err.message : 'Unable to fetch 1-year NIFTY history',
     });
   }
 }

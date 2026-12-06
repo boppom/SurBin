@@ -34,6 +34,7 @@ interface BacktestViewProps {
 
 const SCANNER_ORDER: ScannerBacktestName[] = [
   'RSI(4)/WMA(21)',
+  'BTST (3:15 PM)',
   'Keltner (50,1)',
   'EMA+ST',
 ];
@@ -51,7 +52,13 @@ const SCANNER_META: Record<
     color: '#7C3AED',
     badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
     borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
-    shortRule: 'EMA(14) filter · Candle H/L trigger · 0.5R at 1:1 & 1.5R at 1:2 TSL',
+    shortRule: 'Pure RSI(4)/WMA(21) cross (No EMA14) · Candle H/L trigger · 0.5R & 1.5R TSL',
+  },
+  'BTST (3:15 PM)': {
+    color: '#D97706',
+    badgeBg: 'bg-amber-50 text-amber-800 border-amber-200',
+    borderActive: 'border-amber-600 ring-2 ring-amber-500/20',
+    shortRule: '3:15 PM RSI(4)/WMA(21) direct cross (no H/L wait) · ATM+1 CE/PE · Overnight to 09:30 exit',
   },
   'Keltner (50,1)': {
     color: '#059669',
@@ -94,20 +101,24 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
 
   const activeReport: ScannerSixMonthReport = multiSummary.reports[selectedScanner];
 
-  const rankedScanners = useMemo(() => {
+  const { rankMap, sortedByPnl, profitableScanners } = useMemo(() => {
     const sorted = [...SCANNER_ORDER].sort(
       (a, b) => multiSummary.reports[b].netInr - multiSummary.reports[a].netInr
     );
-    const rankMap: Record<ScannerBacktestName, number> = {
+    const map: Record<ScannerBacktestName, number> = {
       'RSI(4)/WMA(21)': 1,
-      'Keltner (50,1)': 2,
-      'EMA+ST': 3,
+      'BTST (3:15 PM)': 2,
+      'Keltner (50,1)': 3,
+      'EMA+ST': 4,
     };
     sorted.forEach((name, idx) => {
-      rankMap[name] = idx + 1;
+      map[name] = idx + 1;
     });
-    return rankMap;
+    const profitable = sorted.filter((n) => multiSummary.reports[n].netInr > 0);
+    return { rankMap: map, sortedByPnl: sorted, profitableScanners: profitable };
   }, [multiSummary]);
+
+  const rankedScanners = rankMap;
 
   const chartData = useMemo(() => {
     const width = 920;
@@ -223,7 +234,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nifty_6m_backtest_${selectedScanner.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase()}.csv`;
+    a.download = `nifty_1y_backtest_${selectedScanner.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -254,10 +265,10 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-lg font-semibold text-slate-900">
-              6-Month Multi-Scanner Backtest (All 3 Scanners)
+              1-Year Multi-Scanner Backtest (All 4 Scanners)
             </h2>
             <span className="px-2.5 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-              {dataMeta.loading ? 'Syncing 6M History...' : dataMeta.sourceLabel}
+              {dataMeta.loading ? 'Syncing 1Y History...' : dataMeta.sourceLabel}
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 font-mono tabular-nums">
@@ -269,7 +280,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           </p>
           {dataMeta.error && (
             <p className="text-xs text-amber-700 font-medium">
-              Note: {dataMeta.error} (showing 6-month fallback dataset)
+              Note: {dataMeta.error} (showing 1-year fallback dataset)
             </p>
           )}
         </div>
@@ -301,18 +312,103 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${dataMeta.loading ? 'animate-spin' : ''}`} />
-            <span>{dataMeta.loading ? 'Fetching 6M...' : 'Refresh 6M Data'}</span>
+            <span>{dataMeta.loading ? 'Fetching 1Y...' : 'Refresh 1Y Data'}</span>
           </button>
         </div>
       </div>
 
-      {/* 3-Scanner Summary Comparison Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      {/* 1-Year Profitable vs Loss-Making Decision Scorecard */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              1-Year Scanner Decision Verdict — Profitable vs Loss-Making
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              {profitableScanners.length > 0 ? (
+                <>
+                  #1 Best Performer:{' '}
+                  <span className="font-bold text-emerald-700">{sortedByPnl[0]}</span> (
+                  {formatInrSigned(multiSummary.reports[sortedByPnl[0]].netInr)}, Win{' '}
+                  {multiSummary.reports[sortedByPnl[0]].winRate}%, PF{' '}
+                  {multiSummary.reports[sortedByPnl[0]].profitFactor.toFixed(2)}) ·{' '}
+                  {profitableScanners.length} of 4 screeners profitable over 1 year.
+                </>
+              ) : (
+                <>
+                  No scanner finished net positive over 1 year with current settings — compare Drawdown &amp; Profit Factor below or toggle Market Regime Gate.
+                </>
+              )}
+            </p>
+          </div>
+          <span className="px-2.5 py-1 text-xs font-mono font-bold rounded-md bg-slate-900 text-white">
+            {profitableScanners.length} Profitable / {4 - profitableScanners.length} Loss-Making
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {sortedByPnl.map((name, idx) => {
+            const rep = multiSummary.reports[name];
+            const isProfitable = rep.netInr > 0 && rep.totalTrades > 0;
+            const verdictTag =
+              rep.totalTrades === 0
+                ? 'NO TRADES'
+                : isProfitable
+                  ? 'PROFITABLE'
+                  : 'LOSS-MAKING';
+            return (
+              <button
+                key={`verdict-${name}`}
+                type="button"
+                onClick={() => onSelectScanner(name)}
+                className={`text-left rounded-lg border p-3 transition-colors cursor-pointer ${
+                  isProfitable
+                    ? 'bg-emerald-50/50 border-emerald-200 hover:border-emerald-400'
+                    : 'bg-red-50/50 border-red-200 hover:border-red-400'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900">
+                    #{idx + 1} {name}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded ${
+                      isProfitable
+                        ? 'bg-emerald-700 text-white'
+                        : rep.totalTrades === 0
+                          ? 'bg-slate-600 text-white'
+                          : 'bg-red-700 text-white'
+                    }`}
+                  >
+                    {verdictTag}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-baseline justify-between font-mono tabular-nums">
+                  <span
+                    className={`text-sm font-extrabold ${
+                      rep.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatInrSigned(rep.netInr)}
+                  </span>
+                  <span className="text-[11px] text-slate-700 font-semibold">
+                    Win {rep.winRate}% · PF {rep.profitFactor.toFixed(2)}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 4-Scanner Summary Comparison Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {SCANNER_ORDER.map((name) => {
           const rep = multiSummary.reports[name];
           const isSelected = selectedScanner === name;
           const meta = SCANNER_META[name];
           const rank = rankedScanners[name];
+          const isProfit = rep.netInr > 0 && rep.totalTrades > 0;
 
           return (
             <button
@@ -338,18 +434,18 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                 </div>
                 <span
                   className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border shrink-0 ${
-                    rank === 1
+                    isProfit
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                      : 'bg-red-50 text-red-800 border-red-200'
                   }`}
                 >
-                  #{rank} {isSelected ? '· Active' : ''}
+                  #{rank} {isProfit ? 'PROFIT' : 'LOSS'}
                 </span>
               </div>
 
               <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-100">
                 <div>
-                  <p className="text-[11px] text-slate-500">6-Month Net P&amp;L</p>
+                  <p className="text-[11px] text-slate-500">1-Year Net P&amp;L</p>
                   <p
                     className={`text-xl font-extrabold font-mono tabular-nums ${
                       rep.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
@@ -404,19 +500,19 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         })}
       </div>
 
-      {/* All-3 Comparison Matrix Table */}
+      {/* All-4 Comparison Matrix Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              6-Month Performance Matrix — All 3 Scanners
+              1-Year Performance Matrix — All 4 Scanners
             </h3>
             <p className="text-xs text-slate-500">
               Click any scanner row to inspect its month-by-month table and full trade ledger
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500">
-            Intraday 09:15–15:00 · EOD Square-Off 15:15 IST
+            Intraday 09:15–15:00 · BTST 15:15–15:30 → Next 09:30 Exit
           </span>
         </div>
 
@@ -527,10 +623,10 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              6-Month Cumulative Equity Curves (₹ INR)
+              1-Year Cumulative Equity Curves (₹ INR)
             </h3>
             <p className="text-xs text-slate-500">
-              Progression across all 3 scanners over 6 months (selected scanner highlighted)
+              Progression across all 4 scanners over 1 year (selected scanner highlighted)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
@@ -634,7 +730,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               fontFamily="JetBrains Mono, monospace"
               fill="#64748B"
             >
-              End ({multiSummary.toDate || 'Month 6'})
+              End ({multiSummary.toDate || 'Month 12'})
             </text>
           </svg>
         </div>
@@ -750,7 +846,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
 
         {activeReport.monthlyBreakdown.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500">
-            No trades triggered for {selectedScanner} in this 6-month window.
+            No trades triggered for {selectedScanner} in this 1-year window.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -803,7 +899,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               </tbody>
               <tfoot>
                 <tr className="border-t border-slate-200 bg-slate-50 text-xs font-mono tabular-nums font-bold">
-                  <td className="py-2.5 px-4 font-sans text-slate-900">6-Month Total</td>
+                  <td className="py-2.5 px-4 font-sans text-slate-900">1-Year Total</td>
                   <td className="py-2.5 px-4 text-right text-slate-900">
                     {monthTotals.trades}
                   </td>
@@ -844,7 +940,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              {selectedScanner} — 6-Month Trade Ledger ({filteredTrades.length} trades)
+              {selectedScanner} — 1-Year Trade Ledger ({filteredTrades.length} trades)
             </h3>
             <p className="text-xs text-slate-500">
               ATM Strike, Capital Required, Option Entry, SL/TSL, Target, Option Exit, and P&amp;L
@@ -892,7 +988,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
 
         {displayedTrades.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-600">
-            No trades match this filter in the 6-month window. Try toggling the Market Regime Gate or filter above.
+            No trades match this filter in the 1-year window. Try toggling the Market Regime Gate or filter above.
           </div>
         ) : (
           <div className="overflow-x-auto">

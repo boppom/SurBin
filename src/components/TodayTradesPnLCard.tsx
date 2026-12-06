@@ -17,7 +17,7 @@ interface ArmedSetupInfo {
 }
 
 interface TodayTradesPnLCardProps {
-  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+  scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
   trades: TodayTradeEntry[];
   armedSetup?: ArmedSetupInfo;
   onSyncToJournal?: () => void;
@@ -75,7 +75,7 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
         </div>
       </div>
 
-      {/* Live Armed Candle Alert Strip (whenever armed candle is waiting for High/Low break) */}
+      {/* Live Armed Candle Alert Strip */}
       {armedSetup && armedSetup.status === 'ARMED' && armedSetup.triggerLevel !== null && (
         <div className="px-4 py-3 bg-blue-50/80 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
@@ -83,17 +83,28 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
             <div className="text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-bold text-blue-950">
-                  ARMED CANDLE ALERT ({armedSetup.signalTime}) · {armedSetup.strikeLabel}
+                  {scannerName === 'BTST (3:15 PM)'
+                    ? `BTST ARMED CROSSOVER (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                    : `ARMED CANDLE ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`}
                 </p>
                 <CopyStrikeButton copyText={armedSetup.strikeLabel} />
               </div>
               <p className="text-blue-900 mt-0.5">
-                Ready for entry: Take BUY {armedSetup.strikeLabel} as soon as Spot breaks{' '}
-                <span className="font-mono font-bold">
-                  {armedSetup.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
-                  {armedSetup.triggerLevel.toFixed(1)}
-                </span>{' '}
-                · Spot SL {armedSetup.spotSl.toFixed(1)}
+                {scannerName === 'BTST (3:15 PM)' ? (
+                  <>
+                    Crossover happened before close ({armedSetup.direction === 'CE' ? 'Cross Above' : 'Cross Down'}) · Triggers BUY{' '}
+                    <strong>{armedSetup.strikeLabel}</strong> at 3:15 PM without waiting for H/L break · Spot SL {armedSetup.spotSl.toFixed(1)}
+                  </>
+                ) : (
+                  <>
+                    Ready for entry: Take BUY {armedSetup.strikeLabel} as soon as Spot breaks{' '}
+                    <span className="font-mono font-bold">
+                      {armedSetup.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
+                      {armedSetup.triggerLevel.toFixed(1)}
+                    </span>{' '}
+                    · Spot SL {armedSetup.spotSl.toFixed(1)}
+                  </>
+                )}
               </p>
             </div>
           </div>

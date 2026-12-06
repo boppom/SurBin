@@ -93,8 +93,8 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
       max = Math.max(max, trailingSlPremium);
     }
     for (const b of visibleBars) {
-      min = Math.min(min, b.low, b.ema9, b.ema14);
-      max = Math.max(max, b.high, b.ema9, b.ema14);
+      min = Math.min(min, b.low, b.ema9);
+      max = Math.max(max, b.high, b.ema9);
     }
     const span = Math.max(20, max - min);
     const lo = Math.max(1, min - span * 0.08);
@@ -134,17 +134,6 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
         .map(
           (b, i) =>
             `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(b.ema9).toFixed(1)}`
-        )
-        .join(' '),
-    [visibleBars, xScale, yScale]
-  );
-
-  const ema14Path = useMemo(
-    () =>
-      visibleBars
-        .map(
-          (b, i) =>
-            `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(b.ema14).toFixed(1)}`
         )
         .join(' '),
     [visibleBars, xScale, yScale]
@@ -219,9 +208,6 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
               <span className="text-slate-700">EMA9 ₹{activeBar?.ema9.toFixed(1)}</span>
               {rsiVisible && activeBar && (
                 <>
-                  <span className="text-orange-600 font-bold">
-                    EMA14 ₹{activeBar.ema14.toFixed(1)}
-                  </span>
                   <span className="text-violet-700 font-bold">
                     RSI({rsiPeriod}) {activeBar.rsi4.toFixed(2)}
                   </span>
@@ -501,11 +487,8 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
               </g>
             )}
 
-          {/* Option EMA 9 & EMA 14 */}
+          {/* Option EMA 9 */}
           <path d={emaPath} fill="none" stroke="#0F172A" strokeWidth={1.6} />
-          {rsiVisible && (
-            <path d={ema14Path} fill="none" stroke="#EA580C" strokeWidth={1.9} />
-          )}
 
           {/* RSI(4) / WMA(21) Oscillator Sub-Pane */}
           {rsiVisible && (

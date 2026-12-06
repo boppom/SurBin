@@ -17,7 +17,7 @@ from data_feed import (
     fetch_option_ltp,
     format_option_label,
 )
-from indicators import evaluate_closed_candle
+from indicators import evaluate_closed_candle, get_latest_closed_bar_index
 from market_regime_classifier import RegimeConfig, is_market_tradable
 from tsl_manager import evaluate_option_risk
 
@@ -55,9 +55,10 @@ def run_engine() -> None:
             now = datetime.now(IST)
             today_str = now.strftime("%Y-%m-%d")
 
-            # 1. Fetch 15-minute spot candles
+            # 1. Fetch 15-minute spot candles & resolve latest CLOSED candle index
             df = fetch_live_candles(cfg)
-            signal = evaluate_closed_candle(df, cfg, bar_index=-2)
+            closed_idx = get_latest_closed_bar_index(df, now=now)
+            signal = evaluate_closed_candle(df, cfg, bar_index=closed_idx)
             live_spot = round(float(df["close"].iloc[-1]), 2)
 
             # 2. Check 03:15 PM IST EOD Reminder if a trade is still open
@@ -162,7 +163,7 @@ def run_engine() -> None:
             ):
                 last_evaluated_candle = signal.candle_time
                 tradable, regime_label, regime_reason = is_market_tradable(
-                    df, bar_index=-2, cfg=regime_cfg
+                    df, bar_index=closed_idx, cfg=regime_cfg
                 )
 
                 ce_allowed = signal.buy_ce and tradable and regime_label == "TRENDING_BULLISH"

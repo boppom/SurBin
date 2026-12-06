@@ -98,6 +98,11 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-xs text-slate-600 mt-0.5">
               <span className="font-semibold text-slate-900">{activeBar?.time}</span>
+              {activeBar?.isClosed === false && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-100 text-amber-800 border border-amber-300">
+                  FORMING
+                </span>
+              )}
               <span>O {activeBar?.open.toFixed(1)}</span>
               <span>H {activeBar?.high.toFixed(1)}</span>
               <span>L {activeBar?.low.toFixed(1)}</span>

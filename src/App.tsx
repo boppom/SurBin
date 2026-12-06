@@ -5,6 +5,7 @@ import {
   BellRing,
   BookOpen,
   Check,
+  Clock,
   Code2,
   Copy,
   Download,
@@ -35,6 +36,7 @@ import requirementsTxt from '../python_bot/requirements.txt?raw';
 import readmeMd from '../python_bot/README.md?raw';
 
 import { BacktestView } from './components/BacktestView';
+import { BtstScannerView } from './components/BtstScannerView';
 import { CandlestickChart } from './components/CandlestickChart';
 import { ChartMappingView } from './components/ChartMappingView';
 import { CodeViewer } from './components/CodeViewer';
@@ -66,10 +68,12 @@ import {
   evaluateOptionRiskTs,
   formatFyersOptionSymbol,
   generateNiftyDataset,
-  generateSixMonthFallbackCandles,
+  generateOneYearFallbackCandles,
   getIndicatorChecklist,
+  getNseMarketStatus,
   getRealtimeEmaVerdict,
   runMultiScannerSixMonthBacktest,
+  scanBtstScanner,
   scanDayFromFirstCandle,
   scanKeltnerScanner,
   scanRsiWmaScanner,
@@ -80,6 +84,7 @@ type NavTab =
   | 'screener'
   | 'keltner'
   | 'rsi_wma'
+  | 'btst'
   | 'backtest'
   | 'journal'
   | 'code'
@@ -94,7 +99,8 @@ const NAV_ITEMS: Array<{
   { id: 'screener', label: 'EMA + ST Screener', icon: Activity },
   { id: 'keltner', label: 'Keltner (50,1) Scanner', icon: Layers },
   { id: 'rsi_wma', label: 'RSI(4) + WMA(21)', icon: TrendingUp },
-  { id: 'backtest', label: '6-Month Backtest', icon: BarChart3 },
+  { id: 'btst', label: 'BTST (3:15 PM) Scanner', icon: Clock },
+  { id: 'backtest', label: '1-Year Backtest', icon: BarChart3 },
   { id: 'journal', label: 'Trade Journal', icon: BookOpen },
   { id: 'code', label: 'Python Codebase', icon: Code2 },
   { id: 'config', label: 'Strategy & Alerts', icon: SlidersHorizontal },
@@ -130,7 +136,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<StrategyConfig>(DEFAULT_CONFIG);
   const [sixMonthCandles, setSixMonthCandles] = useState<Candle[]>(() =>
-    generateSixMonthFallbackCandles()
+    generateOneYearFallbackCandles()
   );
   const [sixMonthMeta, setSixMonthMeta] = useState<{
     sourceLabel: string;
@@ -139,7 +145,7 @@ export default function App() {
     loading: boolean;
     error: string | null;
   }>({
-    sourceLabel: '6-Month Fallback Dataset',
+    sourceLabel: '1-Year Fallback Dataset',
     real15mCount: 0,
     expanded60mCount: 0,
     loading: false,
@@ -152,6 +158,8 @@ export default function App() {
   const [candles, setCandles] = useState<Candle[]>(() =>
     generateNiftyDataset('TWO_WAY_SWING')
   );
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const marketStatus = useMemo(() => getNseMarketStatus(nowTick), [nowTick]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isLiveAutoScan, setIsLiveAutoScan] = useState(true);
   const [copiedType, setCopiedType] = useState<'strike' | 'symbol' | null>(null);
@@ -174,11 +182,13 @@ export default function App() {
   const lastEmaSignalKeyRef = useRef<string>('');
   const lastKcSignalKeyRef = useRef<string>('');
   const lastRsiSignalKeyRef = useRef<string>('');
+  const lastBtstSignalKeyRef = useRef<string>('');
   const lastKcArmedKeyRef = useRef<string>('');
   const lastRsiArmedKeyRef = useRef<string>('');
+  const lastBtstArmedKeyRef = useRef<string>('');
 
   const [armedAlert, setArmedAlert] = useState<{
-    scannerName: 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+    scannerName: 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
     direction: 'CE' | 'PE';
     candleTime: string;
     triggerLevel: number;
@@ -190,12 +200,19 @@ export default function App() {
     capitalRequired: number;
   } | null>(null);
   const [journalTab, setJournalTab] = useState<
-    'RSI(4)/WMA(21)' | 'Keltner (50,1)' | 'EMA+ST'
+    'RSI(4)/WMA(21)' | 'BTST (3:15 PM)' | 'Keltner (50,1)' | 'EMA+ST'
   >('RSI(4)/WMA(21)');
 
   const [regimeGateEnabled, setRegimeGateEnabled] = useState(true);
   const [liveAlert, setLiveAlert] = useState<AlertOrder | null>(null);
   const [journal, setJournal] = useState<AlertOrder[]>([]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setNowTick(new Date());
+    }, 30000);
+    return () => clearInterval(id);
+  }, []);
 
   const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
   const latestBar = computedBars[computedBars.length - 1];
@@ -212,6 +229,10 @@ export default function App() {
   );
   const rsiScan = useMemo(
     () => scanRsiWmaScanner(computedBars, config),
+    [computedBars, config]
+  );
+  const btstScan = useMemo(
+    () => scanBtstScanner(computedBars, config),
     [computedBars, config]
   );
 
@@ -250,11 +271,11 @@ export default function App() {
         error?: string;
       };
       if (!resp.ok || !data.ok || !data.candles || data.candles.length < 100) {
-        throw new Error(data.error ?? '6-month history feed unavailable');
+        throw new Error(data.error ?? '1-year history feed unavailable');
       }
       setSixMonthCandles(data.candles);
       setSixMonthMeta({
-        sourceLabel: 'Yahoo Finance Live Hybrid (60d 15m + 6m 60m)',
+        sourceLabel: 'Yahoo Finance Live Hybrid (60d 15m + 1Y 60m)',
         real15mCount: data.real15mCount ?? 0,
         expanded60mCount: data.expanded60mCount ?? 0,
         loading: false,
@@ -267,7 +288,7 @@ export default function App() {
         error:
           err instanceof Error
             ? err.message
-            : 'Unable to fetch 6-month NIFTY history',
+            : 'Unable to fetch 1-year NIFTY history',
       }));
     }
   };
@@ -560,6 +581,60 @@ export default function App() {
     ]
   );
 
+  const btstVerdictAtm = Math.round(btstScan.entrySpot / config.strikeStep) * config.strikeStep;
+  const btstVerdictStrike =
+    btstScan.direction === 'CE'
+      ? btstVerdictAtm + config.strikeStep
+      : btstVerdictAtm - config.strikeStep;
+  const btstQuote = liveChainByWeek[config.expiryWeekOffset]?.[btstVerdictStrike];
+  const btstLiveLtp =
+    btstScan.direction === 'CE' ? btstQuote?.ceLtp ?? null : btstQuote?.peLtp ?? null;
+  const btstContract = useMemo(
+    () =>
+      formatFyersOptionSymbol(
+        btstScan.entrySpot,
+        btstScan.direction,
+        config.strikeStep,
+        1,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        btstLiveLtp,
+        config.expiryWeekOffset,
+        config.impliedVolatility,
+        liveExpiryByWeek[config.expiryWeekOffset]
+      ),
+    [
+      btstScan.entrySpot,
+      btstScan.direction,
+      config.strikeStep,
+      config.lotSize,
+      config.lots,
+      config.estimatedAtmPremium,
+      btstLiveLtp,
+      config.expiryWeekOffset,
+      config.impliedVolatility,
+      liveExpiryByWeek,
+    ]
+  );
+  const btstVerdictRisk = useMemo(
+    () =>
+      calculateRsiWmaOptionRisk({
+        optionEntry: btstContract.estimatedPremium,
+        entrySpot: btstScan.entrySpot,
+        candleSlSpot: btstScan.spotSl,
+        optionType: btstScan.direction,
+        optionDelta: config.optionDelta,
+      }),
+    [
+      btstContract.estimatedPremium,
+      btstScan.entrySpot,
+      btstScan.spotSl,
+      btstScan.direction,
+      config.optionDelta,
+    ]
+  );
+
   const pythonFiles: PythonFileItem[] = useMemo(
     () => [
       {
@@ -740,6 +815,7 @@ export default function App() {
       const liveComputed = computeBars(primaryData.candles, config);
       const kcLive = scanKeltnerScanner(liveComputed, config);
       const rsiLive = scanRsiWmaScanner(liveComputed, config);
+      const btstLive = scanBtstScanner(liveComputed, config);
       const currBar = scan.latestBar;
       const dir = verdict.direction;
       const barAtm = Math.round(currBar.close / config.strikeStep) * config.strikeStep;
@@ -753,17 +829,20 @@ export default function App() {
 
       if (matchedLtp && matchedLtp > 0) {
         setSyncNotice(
-          `Synced live Spot ${primaryData.spot?.toFixed(2)} · Live NSE Chain ${nextExpiries[expIdx] ?? ''} ${barStrike} ${dir} LTP ₹${matchedLtp.toFixed(2)}`
+          `Synced Spot ${primaryData.spot?.toFixed(2)} · Chain ${nextExpiries[expIdx] ?? ''} ${barStrike} ${dir} LTP ₹${matchedLtp.toFixed(2)}`
         );
       } else {
         setSyncNotice(
-          `Synced live Spot ${primaryData.spot?.toFixed(2)} · Weekly expiry ${nextExpiries[expIdx] ?? atmContract.expiryInfo.expiryLabel}`
+          `Synced Spot ${primaryData.spot?.toFixed(2)} · Weekly expiry ${nextExpiries[expIdx] ?? atmContract.expiryInfo.expiryLabel}`
         );
       }
 
       // 1. Update open live orders for the selected scanner with live Option Chain LTP & Option TSL
       const updateOpenOrder = (order: AlertOrder): AlertOrder => {
-        if (activeTab === 'rsi_wma' && order.status === 'RSI_OPEN_ALERT') {
+        if (
+          (activeTab === 'rsi_wma' && order.status === 'RSI_OPEN_ALERT') ||
+          (activeTab === 'btst' && order.status === 'BTST_OPEN_ALERT')
+        ) {
           const rQuote = nextChains[expIdx]?.[order.strike];
           const rLive =
             order.optionType === 'CE' ? rQuote?.ceLtp ?? null : rQuote?.peLtp ?? null;
@@ -898,8 +977,11 @@ export default function App() {
       setJournal((prev) => prev.map(updateOpenOrder));
 
       const syncAllScannerJournals = () => {
-        const scanners: Array<'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)'> = [
+        const scanners: Array<
+          'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)'
+        > = [
           'RSI(4)/WMA(21)',
+          'BTST (3:15 PM)',
           'Keltner (50,1)',
           'EMA+ST',
         ];
@@ -932,7 +1014,12 @@ export default function App() {
           (verdict.status === 'BUY_CE' && liveRegime.regime === 'TRENDING_BULLISH') ||
           (verdict.status === 'BUY_PE' && liveRegime.regime === 'TRENDING_BEARISH');
 
-        if ((verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') && regimeAllowsEma) {
+        if (
+          (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') &&
+          verdict.entryCandleClosed &&
+          verdict.signalBar.isClosed !== false &&
+          regimeAllowsEma
+        ) {
           const emaSignalKey = `EMA|${verdict.signalTime}|${verdict.direction}`;
           if (emaSignalKey !== lastEmaSignalKeyRef.current) {
             lastEmaSignalKeyRef.current = emaSignalKey;
@@ -1092,6 +1179,129 @@ export default function App() {
           }
         }
       }
+
+      // 5. Emit ARMED & TRIGGERED alerts ONLY when BTST (3:15 PM) scanner is selected
+      if (activeTab === 'btst') {
+        if (btstLive.status === 'ARMED' && btstLive.setupTriggerLevel !== null) {
+          const btstAtm =
+            Math.round(btstLive.entrySpot / config.strikeStep) * config.strikeStep;
+          const btstStrk =
+            btstLive.direction === 'CE'
+              ? btstAtm + config.strikeStep
+              : btstAtm - config.strikeStep;
+          const btstQ = nextChains[expIdx]?.[btstStrk];
+          const btstLtpVal =
+            btstLive.direction === 'CE' ? btstQ?.ceLtp ?? null : btstQ?.peLtp ?? null;
+          const btstCon = formatFyersOptionSymbol(
+            btstLive.entrySpot,
+            btstLive.direction,
+            config.strikeStep,
+            1,
+            config.lotSize,
+            config.lots,
+            config.estimatedAtmPremium,
+            btstLtpVal,
+            expIdx,
+            config.impliedVolatility,
+            nextExpiries[expIdx]
+          );
+          const btstRsk = calculateRsiWmaOptionRisk({
+            optionEntry: btstCon.estimatedPremium,
+            entrySpot: btstLive.entrySpot,
+            candleSlSpot: btstLive.spotSl,
+            optionType: btstLive.direction,
+            optionDelta: config.optionDelta,
+          });
+          setArmedAlert({
+            scannerName: 'BTST (3:15 PM)',
+            direction: btstLive.direction,
+            candleTime: btstLive.signalTime,
+            triggerLevel: btstLive.setupTriggerLevel,
+            spotSl: btstLive.spotSl,
+            strikeLabel: btstCon.displayName,
+            ltp: btstCon.estimatedPremium,
+            optionSl: btstRsk.optionSlValue,
+            optionTarget: btstRsk.optionTargetValue,
+            capitalRequired: btstCon.capitalRequired,
+          });
+          const armedKey = `BTST-ARMED|${btstLive.signalTime}|${btstLive.direction}`;
+          if (armedKey !== lastBtstArmedKeyRef.current) {
+            lastBtstArmedKeyRef.current = armedKey;
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(btstLive.direction === 'CE');
+            }
+          }
+        } else {
+          setArmedAlert(null);
+        }
+
+        if (btstLive.status === 'TRIGGERED') {
+          setArmedAlert(null);
+          const btstSignalKey = `BTST|${btstLive.signalTime}|${btstLive.direction}`;
+          if (btstSignalKey !== lastBtstSignalKeyRef.current) {
+            lastBtstSignalKeyRef.current = btstSignalKey;
+            const btstAtm =
+              Math.round(btstLive.entrySpot / config.strikeStep) * config.strikeStep;
+            const btstStrk =
+              btstLive.direction === 'CE'
+                ? btstAtm + config.strikeStep
+                : btstAtm - config.strikeStep;
+            const btstQ = nextChains[expIdx]?.[btstStrk];
+            const btstLtpVal =
+              btstLive.direction === 'CE' ? btstQ?.ceLtp ?? null : btstQ?.peLtp ?? null;
+            const btstCon = formatFyersOptionSymbol(
+              btstLive.entrySpot,
+              btstLive.direction,
+              config.strikeStep,
+              1,
+              config.lotSize,
+              config.lots,
+              config.estimatedAtmPremium,
+              btstLtpVal,
+              expIdx,
+              config.impliedVolatility,
+              nextExpiries[expIdx]
+            );
+            const btstRsk = calculateRsiWmaOptionRisk({
+              optionEntry: btstCon.estimatedPremium,
+              entrySpot: btstLive.entrySpot,
+              candleSlSpot: btstLive.spotSl,
+              optionType: btstLive.direction,
+              optionDelta: config.optionDelta,
+            });
+            const btstOrder: AlertOrder = {
+              orderId: `BTST-${Date.now().toString().slice(-6)}`,
+              scannerName: 'BTST (3:15 PM)',
+              timestamp: btstLive.signalTime,
+              mode: config.executionMode,
+              action: 'BUY',
+              symbol: btstCon.symbol,
+              displayName: btstCon.displayName,
+              strike: btstCon.strike,
+              optionType: btstLive.direction,
+              quantity: btstCon.quantity,
+              estPremium: btstCon.estimatedPremium,
+              optionSlValue: btstRsk.optionSlValue,
+              trailingSlOption: btstRsk.optionSlValue,
+              highSinceEntry: btstCon.estimatedPremium,
+              optionTargetValue: btstRsk.optionTargetValue,
+              capitalRequired: btstCon.capitalRequired,
+              spotPrice: btstLive.entrySpot,
+              stopLossSpot: btstLive.spotSl,
+              trailingSlSpot: btstLive.spotSl,
+              targetSpot: btstLive.spotTarget,
+              pnlPoints: 0,
+              pnlInr: 0,
+              status: 'BTST_OPEN_ALERT',
+              logicReason: btstLive.reason,
+            };
+            setLiveAlert(btstOrder);
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertChime(btstLive.direction === 'CE');
+            }
+          }
+        }
+      }
     } catch (err) {
       if (!options?.silent) {
         setSyncNotice(
@@ -1115,18 +1325,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'screener' || activeTab === 'keltner' || activeTab === 'rsi_wma') {
+    if (
+      activeTab === 'screener' ||
+      activeTab === 'keltner' ||
+      activeTab === 'rsi_wma' ||
+      activeTab === 'btst'
+    ) {
       void syncFnRef.current(undefined, { silent: true });
     }
   }, [activeTab]);
 
   useEffect(() => {
-    if (!isLiveAutoScan) return;
+    if (!isLiveAutoScan || !marketStatus.isOpen) return;
     const id = setInterval(() => {
       void syncFnRef.current(undefined, { silent: true });
     }, 15000);
     return () => clearInterval(id);
-  }, [isLiveAutoScan]);
+  }, [isLiveAutoScan, marketStatus.isOpen]);
 
   const handleDownloadZip = () => {
     const blob = createZipBlob(
@@ -1149,7 +1364,9 @@ export default function App() {
         ? 'KC'
         : t.scannerName === 'RSI(4)/WMA(21)'
           ? 'RSI'
-          : 'EMA'
+          : t.scannerName === 'BTST (3:15 PM)'
+            ? 'BTST'
+            : 'EMA'
     }-T${String(t.tradeNo).padStart(2, '0')}-${t.entryTime.replace(/[^0-9A-Za-z]/g, '')}`,
     scannerName: t.scannerName,
     timestamp: t.entryTime,
@@ -1186,7 +1403,7 @@ export default function App() {
   });
 
   const handleSyncScannerTradesToJournal = (
-    targetScanner: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)',
+    targetScanner: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)',
     entries: TodayTradeEntry[]
   ) => {
     const mapped = entries
@@ -1363,18 +1580,22 @@ export default function App() {
     lastEmaSignalKeyRef.current = '';
     lastKcSignalKeyRef.current = '';
     lastRsiSignalKeyRef.current = '';
+    lastBtstSignalKeyRef.current = '';
     lastKcArmedKeyRef.current = '';
     lastRsiArmedKeyRef.current = '';
+    lastBtstArmedKeyRef.current = '';
     void handleSyncLiveMarket(config.expiryWeekOffset);
   };
 
   const handleCheckFromDayFirstCandle = () => {
     const scan = scanDayFromFirstCandle(candles, config);
-    const triggered = scan.dayBars.filter((b) => b.bullTrigger || b.bearTrigger);
+    const triggered = scan.dayBars.filter(
+      (b) => b.isClosed !== false && (b.bullTrigger || b.bearTrigger)
+    );
     if (triggered.length === 0) {
-      const bar = scan.latestBar;
-      const dir: 'CE' | 'PE' = bar.bearAligned ? 'PE' : 'CE';
-      triggerAlertOrder(bar.close, bar.time, dir, bar.triggerReason);
+      setSyncNotice(
+        'No closed 15m candle today has confirmed EMA 9/21 + SuperTrend signal yet — waiting for candle close.'
+      );
       return;
     }
     for (const bar of triggered) {
@@ -1394,6 +1615,7 @@ export default function App() {
   const journalCounts = useMemo(() => {
     return {
       rsi: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'RSI(4)/WMA(21)').length,
+      btst: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'BTST (3:15 PM)').length,
       kc: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'Keltner (50,1)').length,
       ema: journal.filter((o) => (o.scannerName ?? 'EMA+ST') === 'EMA+ST').length,
     };
@@ -1605,6 +1827,17 @@ export default function App() {
               >
                 RSI(4)/WMA(21)
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('btst')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'btst'
+                    ? 'bg-white text-amber-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                BTST 3:15 PM
+              </button>
             </div>
 
             <button
@@ -1620,29 +1853,54 @@ export default function App() {
 
         {/* Viewport Body */}
         <main className="flex-1 p-4 sm:p-5 max-w-7xl w-full mx-auto space-y-4">
-          {(activeTab === 'screener' || activeTab === 'keltner' || activeTab === 'rsi_wma') && (
+          {(activeTab === 'screener' ||
+            activeTab === 'keltner' ||
+            activeTab === 'rsi_wma' ||
+            activeTab === 'btst') && (
             <section className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                      !marketStatus.isOpen
+                        ? marketStatus.isPreOpen
+                          ? 'text-amber-800'
+                          : 'text-red-800'
+                        : 'text-slate-900'
+                    }`}
+                  >
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        isLiveAutoScan && liveFeedActive
+                        marketStatus.isOpen && isLiveAutoScan && liveFeedActive
                           ? 'bg-emerald-500 animate-pulse'
-                          : syncingLive
+                          : marketStatus.isPreOpen || syncingLive
                             ? 'bg-amber-500 animate-pulse'
-                            : 'bg-slate-400'
+                            : !marketStatus.isOpen
+                              ? 'bg-red-500'
+                              : 'bg-slate-400'
                       }`}
                     />
                     <span>
-                      {isLiveAutoScan ? 'LIVE NSE AUTO-SCANNER (15s)' : 'LIVE SCANNER PAUSED'}
+                      {!marketStatus.isOpen
+                        ? marketStatus.statusLabel
+                        : isLiveAutoScan
+                          ? 'LIVE NSE AUTO-SCANNER (15s)'
+                          : 'LIVE SCANNER PAUSED'}
                     </span>
                   </span>
                   <span className="font-mono tabular-nums text-slate-600">
+                    {marketStatus.istTimeLabel}
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="font-mono tabular-nums text-slate-700 font-semibold">
                     Spot ₹{latestBar.close.toFixed(2)}
                   </span>
                   <span className="font-mono tabular-nums text-slate-500">
-                    {lastSyncedIst ? `Last Sync: ${lastSyncedIst}` : 'Syncing live NSE feed...'}
+                    {!marketStatus.isOpen
+                      ? marketStatus.detailText
+                      : lastSyncedIst
+                        ? `Last Sync: ${lastSyncedIst}`
+                        : 'Syncing live NSE feed...'}
                   </span>
                 </div>
 
@@ -1651,12 +1909,19 @@ export default function App() {
                     type="button"
                     onClick={() => setIsLiveAutoScan((v) => !v)}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                      isLiveAutoScan
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                        : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                      !marketStatus.isOpen
+                        ? 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                        : isLiveAutoScan
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
                     }`}
                   >
-                    {isLiveAutoScan ? (
+                    {!marketStatus.isOpen ? (
+                      <>
+                        <Clock className="w-3 h-3" />
+                        <span>Market Closed (Paused)</span>
+                      </>
+                    ) : isLiveAutoScan ? (
                       <>
                         <Pause className="w-3 h-3" />
                         <span>Live Auto-Scan: ON</span>
@@ -1675,7 +1940,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
                   >
                     <RefreshCw className={`w-3 h-3 ${syncingLive ? 'animate-spin' : ''}`} />
-                    <span>{syncingLive ? 'Scanning...' : 'Scan Now'}</span>
+                    <span>{syncingLive ? 'Refreshing...' : marketStatus.isOpen ? 'Scan Now' : 'Refresh Close'}</span>
                   </button>
                 </div>
               </div>
@@ -1720,7 +1985,9 @@ export default function App() {
                                 ? 'bg-emerald-700 text-white'
                                 : emaVerdict.status === 'BUY_PE'
                                   ? 'bg-red-700 text-white'
-                                  : 'bg-slate-200 text-slate-700'
+                                  : emaVerdict.pendingClose
+                                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                    : 'bg-slate-200 text-slate-700'
                           }`}
                         >
                           {emaBlockedByRegime
@@ -1729,7 +1996,9 @@ export default function App() {
                               ? `BUY ${atmContract.strike} CE`
                               : emaVerdict.status === 'BUY_PE'
                                 ? `BUY ${atmContract.strike} PE`
-                                : 'WAIT · NO SIGNAL'}
+                                : emaVerdict.pendingClose
+                                  ? 'WAIT · CANDLE NOT CLOSED'
+                                  : 'WAIT · NO SIGNAL'}
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
@@ -1749,8 +2018,10 @@ export default function App() {
                         {emaBlockedByRegime
                           ? `Gate Active: ${spotRegime.regime} — New CE/PE entries blocked to avoid sideways theta decay.`
                           : emaVerdict.status === 'WAIT'
-                            ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
-                            : `Rule: Triggered at ${emaVerdict.signalTime}. HOLD until SL (-${config.stopLossPoints}p), T1 (+${config.breakevenTriggerPoints}p -> Lock +${Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p), T2 (+${config.targetPoints}p -> Lock +${config.targetLockPoints}p), or ST(21,1) reversal.`}
+                            ? emaVerdict.pendingClose
+                              ? 'Rule: WAIT FOR CANDLE CLOSE = Live 15m candle is still open. Enter ONLY after the candle closes with SuperTrend signal confirmed.'
+                              : 'Rule: WAIT = Do NOT buy yet. Enter ONLY after a 15m entry candle closes with SuperTrend + EMA 9/21 signal.'
+                            : `Rule: Closed-candle entry confirmed at ${emaVerdict.signalTime}. HOLD until SL (-${config.stopLossPoints}p), T1 (+${config.breakevenTriggerPoints}p -> Lock +${Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p), T2 (+${config.targetPoints}p -> Lock +${config.targetLockPoints}p), or ST(21,1) reversal.`}
                       </p>
                     </div>
                   );
@@ -1809,7 +2080,7 @@ export default function App() {
                         : 'Rule: WAIT = Price inside Keltner Channel or low volume. Do NOT enter yet.'}
                   </p>
                 </div>
-              ) : (
+              ) : activeTab === 'rsi_wma' ? (
                 <div
                   className={`rounded-lg border p-3 text-left ${
                     rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
@@ -1860,7 +2131,57 @@ export default function App() {
                       ? `Rule: ARMED = RSI(${config.rsiPeriod}) crossed WMA(${config.rsiWmaPeriod}). Enter ${rsiScan.direction} ONLY if price breaks ${rsiScan.direction === 'CE' ? 'High >' : 'Low <'} ${rsiScan.setupTriggerLevel?.toFixed(1)}; SL = same crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}).`
                       : rsiScan.status === 'TRIGGERED'
                         ? `Rule: Crossover candle breakout triggered at ${rsiScan.signalTime}. SL at crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}) for 1:2 target.`
-                        : `Rule: WAIT = Awaiting fresh RSI(${config.rsiPeriod}) / WMA(${config.rsiWmaPeriod}) crossover on 15m chart.`}
+                        : `Rule: WAIT = Awaiting fresh RSI(${config.rsiPeriod}) / WMA(${config.rsiWmaPeriod}) crossover on 15m chart (No EMA14 filter).`}
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className={`rounded-lg border p-3 text-left ${
+                    btstScan.status === 'TRIGGERED' && btstScan.direction === 'CE'
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : btstScan.status === 'TRIGGERED' && btstScan.direction === 'PE'
+                        ? 'bg-red-50/70 border-red-300'
+                        : btstScan.status === 'ARMED'
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Selected Scanner · BTST (3:15 PM) ATM+1 · RSI({config.rsiPeriod}) &amp; WMA({config.rsiWmaPeriod})
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                        btstScan.status === 'TRIGGERED' && btstScan.direction === 'CE'
+                          ? 'bg-emerald-700 text-white'
+                          : btstScan.status === 'TRIGGERED' && btstScan.direction === 'PE'
+                            ? 'bg-red-700 text-white'
+                            : btstScan.status === 'ARMED'
+                              ? 'bg-amber-700 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {btstScan.status === 'TRIGGERED'
+                        ? `BTST BUY ATM+1 ${btstContract.strike} ${btstScan.direction}`
+                        : btstScan.status === 'ARMED'
+                          ? `ARMED ATM+1 ${btstContract.strike} ${btstScan.direction}`
+                          : 'WAIT · 3:15 PM WINDOW'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                      ATM+1: {btstContract.displayName} · LTP ₹{btstContract.estimatedPremium.toFixed(2)} · Cap ₹
+                      {btstContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
+                      {btstVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+                      {btstVerdictRisk.optionTargetValue.toFixed(2)}
+                    </p>
+                    <CopyStrikeButton copyText={btstContract.displayName} />
+                  </div>
+                  <p className="text-[11px] text-slate-600 truncate mt-1">
+                    {btstScan.windowLabel} · {btstScan.signalTime} · {btstScan.reason}
+                  </p>
+                  <p className="text-[11px] font-medium text-slate-700 mt-1">
+                    Rule: Enter ONLY between 15:15–15:30 IST directly on RSI({config.rsiPeriod})/WMA({config.rsiWmaPeriod}) crossover (no High/Low break wait) → Cross Above = ATM+1 CE · Cross Down = ATM+1 PE.
                   </p>
                 </div>
               )}
@@ -1870,14 +2191,24 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <BellRing className="w-4 h-4 text-blue-700 shrink-0 animate-pulse" />
                     <span className="font-bold text-blue-950">
-                      ARMED CANDLE ALERT ({armedAlert.scannerName} · {armedAlert.candleTime}):
+                      {armedAlert.scannerName === 'BTST (3:15 PM)'
+                        ? `BTST ARMED CROSSOVER (${armedAlert.candleTime}):`
+                        : `ARMED CANDLE ALERT (${armedAlert.scannerName} · ${armedAlert.candleTime}):`}
                     </span>
                     <span className="text-blue-900">
-                      Take <strong>{armedAlert.strikeLabel}</strong> when Spot breaks{' '}
-                      <strong className="font-mono">
-                        {armedAlert.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
-                        {armedAlert.triggerLevel.toFixed(1)}
-                      </strong>
+                      {armedAlert.scannerName === 'BTST (3:15 PM)' ? (
+                        <>
+                          Crossover happened — place <strong>{armedAlert.strikeLabel}</strong> at 3:15 PM without waiting for H/L break
+                        </>
+                      ) : (
+                        <>
+                          Take <strong>{armedAlert.strikeLabel}</strong> when Spot breaks{' '}
+                          <strong className="font-mono">
+                            {armedAlert.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
+                            {armedAlert.triggerLevel.toFixed(1)}
+                          </strong>
+                        </>
+                      )}
                     </span>
                     <CopyStrikeButton copyText={armedAlert.strikeLabel} />
                   </div>
@@ -1979,6 +2310,11 @@ export default function App() {
                             <div className="flex items-center gap-2 font-mono tabular-nums">
                               <span className="font-semibold text-slate-900">{b.time}</span>
                               <span className="text-slate-500">Spot {b.close.toFixed(1)}</span>
+                              {!b.isClosed && (
+                                <span className="text-amber-700 font-semibold">
+                                  Forming
+                                </span>
+                              )}
                               {b.isDayFirstCandle && (
                                 <span className="text-blue-700 font-semibold">
                                   1st Candle
@@ -2001,26 +2337,30 @@ export default function App() {
                           </div>
                           <span
                             className={`font-mono font-bold shrink-0 ${
-                              b.bullTrigger
-                                ? 'text-emerald-700'
-                                : b.bearTrigger
-                                  ? 'text-red-700'
-                                  : b.bullAligned
-                                    ? 'text-emerald-600'
-                                    : b.bearAligned
-                                      ? 'text-red-600'
-                                      : 'text-slate-400'
+                              !b.isClosed
+                                ? 'text-amber-700'
+                                : b.bullTrigger
+                                  ? 'text-emerald-700'
+                                  : b.bearTrigger
+                                    ? 'text-red-700'
+                                    : b.bullAligned
+                                      ? 'text-emerald-600'
+                                      : b.bearAligned
+                                        ? 'text-red-600'
+                                        : 'text-slate-400'
                             }`}
                           >
-                            {b.bullTrigger
-                              ? 'ALERT CE'
-                              : b.bearTrigger
-                                ? 'ALERT PE'
-                                : b.bullAligned
-                                  ? 'HOLD CE'
-                                  : b.bearAligned
-                                    ? 'HOLD PE'
-                                    : 'WAIT'}
+                            {!b.isClosed
+                              ? 'FORMING · WAIT'
+                              : b.bullTrigger
+                                ? 'ALERT CE'
+                                : b.bearTrigger
+                                  ? 'ALERT PE'
+                                  : b.bullAligned
+                                    ? 'HOLD CE'
+                                    : b.bearAligned
+                                      ? 'HOLD PE'
+                                      : 'WAIT'}
                           </span>
                         </div>
                       );
@@ -2605,6 +2945,61 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'btst' && (
+            <BtstScannerView
+              bars={computedBars}
+              config={config}
+              onChangeConfig={setConfig}
+              liveChainByWeek={liveChainByWeek}
+              liveExpiryByWeek={liveExpiryByWeek}
+              liveFeedActive={liveFeedActive}
+              syncingLive={syncingLive}
+              onSyncLiveMarket={(weekOffsetOverride) => {
+                void handleSyncLiveMarket(weekOffsetOverride);
+              }}
+              onLogBtstAlert={(params) => {
+                const newOrder: AlertOrder = {
+                  orderId: `BTST-${Date.now().toString().slice(-6)}`,
+                  scannerName: 'BTST (3:15 PM)',
+                  timestamp: params.barTime,
+                  mode: config.executionMode,
+                  action: 'BUY',
+                  symbol: params.symbol,
+                  displayName: params.displayName,
+                  strike: params.strike,
+                  optionType: params.dir,
+                  quantity: params.quantity,
+                  estPremium: params.optionEntry,
+                  optionSlValue: params.optionSlValue,
+                  trailingSlOption: params.optionSlValue,
+                  highSinceEntry: params.optionEntry,
+                  optionTargetValue: params.optionTargetValue,
+                  capitalRequired: params.capitalRequired,
+                  spotPrice: params.barClose,
+                  stopLossSpot: params.spotSl,
+                  trailingSlSpot: params.spotSl,
+                  targetSpot: params.spotTarget,
+                  pnlPoints: 0,
+                  pnlInr: 0,
+                  status: 'BTST_OPEN_ALERT',
+                  logicReason: params.reason,
+                };
+                if (soundEnabled) playAlertChime(params.dir === 'CE');
+                setJournal((prev) => [newOrder, ...prev].slice(0, 80));
+                setJournalTab('BTST (3:15 PM)');
+                setActiveTab('journal');
+              }}
+              onSyncTodayToJournal={(entries) => {
+                handleSyncScannerTradesToJournal('BTST (3:15 PM)', entries);
+                setActiveTab('journal');
+              }}
+              onOpenJournal={() => {
+                setJournalTab('BTST (3:15 PM)');
+                setActiveTab('journal');
+              }}
+            />
+          )}
+
           {activeTab === 'backtest' && (
             <BacktestView
               multiSummary={multiBacktestSummary}
@@ -2677,6 +3072,7 @@ export default function App() {
                 {(
                   [
                     { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (${journalCounts.rsi})` },
+                    { id: 'BTST (3:15 PM)', label: `BTST 3:15 PM (${journalCounts.btst})` },
                     { id: 'Keltner (50,1)', label: `Keltner (50,1) (${journalCounts.kc})` },
                     { id: 'EMA+ST', label: `EMA 9/21 + ST (${journalCounts.ema})` },
                   ] as const
