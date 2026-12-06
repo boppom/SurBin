@@ -29,12 +29,12 @@ class Config:
     simulated_atm_base_premium: float = 200.0
     simulated_option_delta: float = 0.55
 
-    # Option Chart Risk Management (Exact 40-Pt SL / 120-Pt TSL Rules)
-    option_sl_points: float = 40.0
-    option_target_points: float = 120.0
+    # Option Chart Risk Management (20-Pt SL / 1st Tgt 40p / 2nd Tgt 80p / 20p Trail over 40p)
+    option_sl_points: float = 20.0
+    option_target_points: float = 80.0
     breakeven_trigger_points: float = 40.0
     trail_step_points: float = 20.0
-    target_lock_points: float = 100.0
+    target_lock_points: float = 60.0
 
     # Trading Hours Filter (IST)
     entry_start_hhmm: str = "09:30"

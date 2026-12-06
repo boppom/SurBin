@@ -63,7 +63,7 @@ const SCANNER_META: Record<
     color: '#2563EB',
     badgeBg: 'bg-blue-50 text-blue-800 border-blue-200',
     borderActive: 'border-blue-600 ring-2 ring-blue-500/20',
-    shortRule: 'EMA 9/21 + Dual ST(21,1 & 14,2) · -40p SL · +20p Step TSL · +120p Tgt',
+    shortRule: 'EMA 9/21 + Dual ST(21,1 & 14,2) · -20p SL · T1 +40p (TSL +20p) · T2 +80p',
   },
 };
 

@@ -566,7 +566,7 @@ export default function App() {
         filename: 'nifty_signal_engine.py',
         title: 'Main 15m Signal & Option TSL Engine',
         description:
-          'Monitors closed 15m spot candles (09:30–15:00 IST), tracks Option 40/120 step TSL & 15:15 IST reminder.',
+          'Monitors closed 15m spot candles (09:30–15:00 IST), tracks Option 20/40/80 TSL & 15:15 IST reminder.',
         content: niftySignalEnginePy,
       },
       {
@@ -601,7 +601,7 @@ export default function App() {
         filename: 'tsl_manager.py',
         title: 'Option Chart Exit & Step TSL Manager',
         description:
-          'Implements -40p initial SL, +40p breakeven lock, +20p step trail, +100p lock at +120p target & ST(21,1) reversal.',
+          'Implements -20p initial SL, +40p 1st target (+20p lock), +20p step trail, +60p lock at +80p 2nd target & ST(21,1) reversal.',
         content: tslManagerPy,
       },
       {
@@ -622,14 +622,14 @@ export default function App() {
         filename: 'backtest.py',
         title: '60-Candle Backtest Runner',
         description:
-          'Runs a 60-candle NIFTY50 backtest using exact Option 40/120 TSL rules and Lot 65 sizing.',
+          'Runs a 60-candle NIFTY50 backtest using exact Option 20/40/80 TSL rules and Lot 65 sizing.',
         content: backtestPy,
       },
       {
         filename: 'config.py',
         title: 'Live-Synced Bot Configuration',
         description:
-          'Dynamically synced with your Strategy & Alerts settings (EMA 9/21, Lot 65, 40-pt SL, 120-pt TSL).',
+          'Dynamically synced with your Strategy & Alerts settings (EMA 9/21, Lot 65, 20-pt SL, T1 +40p, T2 +80p).',
         content: generateConfigPy(config),
       },
       {
@@ -828,7 +828,9 @@ export default function App() {
 
         if (
           activeTab === 'screener' &&
-          (order.status === 'OPEN_ALERT' || order.status === 'TARGET_120_LOCKED')
+          (order.status === 'OPEN_ALERT' ||
+            order.status === 'TARGET_2_LOCKED' ||
+            order.status === 'TARGET_120_LOCKED')
         ) {
           const q = nextChains[expIdx]?.[order.strike];
           const chainOptLtp =
@@ -851,7 +853,8 @@ export default function App() {
             initialSl: order.optionSlValue,
             trailingSl: order.trailingSlOption,
             highSinceEntry: order.highSinceEntry,
-            target120Alerted: order.status === 'TARGET_120_LOCKED',
+            target120Alerted:
+              order.status === 'TARGET_2_LOCKED' || order.status === 'TARGET_120_LOCKED',
             optionHigh: Math.max(liveOptPrice, order.highSinceEntry),
             optionLow: liveOptPrice,
             optionClose: liveOptPrice,
@@ -882,7 +885,7 @@ export default function App() {
             highSinceEntry: riskEval.newHighSinceEntry,
             pnlPoints: livePts,
             pnlInr: Number((livePts * order.quantity).toFixed(2)),
-            status: riskEval.target120Milestone ? 'TARGET_120_LOCKED' : order.status,
+            status: riskEval.target120Milestone ? 'TARGET_2_LOCKED' : order.status,
           };
         }
 
@@ -1732,8 +1735,9 @@ export default function App() {
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
                           {atmContract.displayName} · LTP ₹{atmContract.estimatedPremium.toFixed(2)} · Cap ₹
-                          {atmContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
-                          {optionLevels.optionSlValue.toFixed(2)} · Tgt ₹
+                          {atmContract.capitalRequired.toLocaleString('en-IN')} · SL (-{config.stopLossPoints}p) ₹
+                          {optionLevels.optionSlValue.toFixed(2)} · T1 (+{config.breakevenTriggerPoints}p) ₹
+                          {(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} · T2 (+{config.targetPoints}p) ₹
                           {optionLevels.optionTargetValue.toFixed(2)}
                         </p>
                         <CopyStrikeButton copyText={atmContract.displayName} />
@@ -1746,7 +1750,7 @@ export default function App() {
                           ? `Gate Active: ${spotRegime.regime} — New CE/PE entries blocked to avoid sideways theta decay.`
                           : emaVerdict.status === 'WAIT'
                             ? 'Rule: WAIT = Do NOT buy yet. Enter only when a 15m candle triggers a fresh ALERT (EMA 9/21 cross + both SuperTrends aligned).'
-                            : `Rule: Triggered at ${emaVerdict.signalTime}. If already entered on ALERT, HOLD until SL (-40p), Target (+120p), or ST(21,1) reversal.`}
+                            : `Rule: Triggered at ${emaVerdict.signalTime}. HOLD until SL (-${config.stopLossPoints}p), T1 (+${config.breakevenTriggerPoints}p -> TSL +${Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p), T2 (+${config.targetPoints}p), or ST(21,1) reversal.`}
                       </p>
                     </div>
                   );
@@ -2255,13 +2259,13 @@ export default function App() {
 
                   <div className="bg-white border border-emerald-200 rounded-lg p-3">
                     <p className="text-xs font-semibold text-emerald-700">
-                      Target Value (+{config.targetPoints}p)
+                      T1 (+{config.breakevenTriggerPoints}p) / T2 (+{config.targetPoints}p)
                     </p>
                     <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-                      ₹{optionLevels.optionTargetValue.toFixed(2)}
+                      ₹{(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} / ₹{optionLevels.optionTargetValue.toFixed(2)}
                     </p>
                     <p className="text-[11px] font-mono text-slate-600">
-                      Target Gain +₹{Math.round(config.targetPoints * atmContract.quantity).toLocaleString('en-IN')} · Spot Tgt {spotTradeLevels.targetPrice.toFixed(1)}
+                      TSL +{Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p at T1 · T2 +₹{Math.round(config.targetPoints * atmContract.quantity).toLocaleString('en-IN')}
                     </p>
                   </div>
                 </div>
@@ -2352,8 +2356,12 @@ export default function App() {
                         entryPremium: atmContract.estimatedPremium,
                         slValue: optionLevels.optionSlValue,
                         trailingSlValue: activeTrailingSlDisplay,
+                        target1Value: Number((atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)),
                         targetValue: optionLevels.optionTargetValue,
                         capitalRequired: atmContract.capitalRequired,
+                        slPoints: config.stopLossPoints,
+                        target1Points: config.breakevenTriggerPoints,
+                        targetPoints: config.targetPoints,
                       }}
                       title="NIFTY50 Spot (15m)"
                     />
@@ -2365,7 +2373,11 @@ export default function App() {
                       entryPremium={atmContract.estimatedPremium}
                       slPremium={optionLevels.optionSlValue}
                       trailingSlPremium={activeTrailingSlDisplay}
+                      target1Premium={Number((atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2))}
+                      target1Label={`T1 +${config.breakevenTriggerPoints}p`}
                       targetPremium={optionLevels.optionTargetValue}
+                      slLabel={`SL -${config.stopLossPoints}p`}
+                      targetLabel={`T2 +${config.targetPoints}p`}
                       capitalRequired={atmContract.capitalRequired}
                       expiryBadge={`${atmContract.expiryInfo.expiryLabel} · ${atmContract.expiryInfo.dteLabel}`}
                       rsiPeriod={config.rsiPeriod}
@@ -2383,7 +2395,11 @@ export default function App() {
                     entryPremium={atmContract.estimatedPremium}
                     slPremium={optionLevels.optionSlValue}
                     trailingSlPremium={activeTrailingSlDisplay}
+                    target1Premium={Number((atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2))}
+                    target1Label={`T1 +${config.breakevenTriggerPoints}p`}
                     targetPremium={optionLevels.optionTargetValue}
+                    slLabel={`SL -${config.stopLossPoints}p`}
+                    targetLabel={`T2 +${config.targetPoints}p`}
                     capitalRequired={atmContract.capitalRequired}
                     expiryBadge={`${atmContract.expiryInfo.expiryLabel} · ${atmContract.expiryInfo.dteLabel}`}
                     rsiPeriod={config.rsiPeriod}
@@ -2400,8 +2416,12 @@ export default function App() {
                       entryPremium: atmContract.estimatedPremium,
                       slValue: optionLevels.optionSlValue,
                       trailingSlValue: activeTrailingSlDisplay,
+                      target1Value: Number((atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)),
                       targetValue: optionLevels.optionTargetValue,
                       capitalRequired: atmContract.capitalRequired,
+                      slPoints: config.stopLossPoints,
+                      target1Points: config.breakevenTriggerPoints,
+                      targetPoints: config.targetPoints,
                     }}
                     title="NIFTY50 Spot (15m)"
                   />
@@ -2902,7 +2922,7 @@ export default function App() {
                   Modular Python 15m Signal &amp; Option TSL Codebase
                 </h2>
                 <p className="text-sm text-slate-500">
-                  Manual execution via Telegram Bot API + CSV journal, pandas_ta EMA 9/21 &amp; SuperTrend (21,1)/(14,2), Option 40/120 step TSL, and FYERS API v3 drop-in ready.
+                  Manual execution via Telegram Bot API + CSV journal, pandas_ta EMA 9/21 &amp; SuperTrend (21,1)/(14,2), Option 20/40/80 step TSL, and FYERS API v3 drop-in ready.
                 </p>
               </div>
               <CodeViewer files={pythonFiles} />

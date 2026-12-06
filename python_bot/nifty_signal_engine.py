@@ -88,7 +88,7 @@ def run_engine() -> None:
                     cfg,
                 )
 
-            # 3. Manage Active Trade on ATM Option Price (40-pt SL / 120-pt TSL / ST Reversal)
+            # 3. Manage Active Trade on ATM Option Price (20-pt SL / T1 40 / T2 80 / 20p TSL / ST Reversal)
             if active_trade is not None:
                 opt_ltp = fetch_option_ltp(
                     option_symbol=active_trade["fyers_symbol"],
@@ -136,7 +136,7 @@ def run_engine() -> None:
                 else:
                     if tsl_res.target_milestone_hit:
                         active_trade["target_120_alerted"] = True
-                    if tsl_res.event_type in ("TSL_UPDATE", "TARGET_120"):
+                    if tsl_res.event_type in ("TSL_UPDATE", "TARGET_2", "TARGET_120"):
                         send_telegram_alert(f"<b>{tsl_res.event_type}</b>\n{tsl_res.message}", cfg)
                         log_alert_csv(
                             tsl_res.event_type,
@@ -231,7 +231,7 @@ def run_engine() -> None:
                         f"Symbol: <code>{fyers_sym}</code>\n"
                         f"Candle: {signal.candle_time} | Spot: {signal.spot_close}\n"
                         f"Option Entry: ₹{entry_opt_price:.2f} | Qty: {qty} (Cap: ₹{capital_req:,.2f})\n"
-                        f"Initial SL (-40p): ₹{initial_sl:.2f} | Target (+120p): ₹{target_price:.2f}\n"
+                        f"Initial SL (-{cfg.option_sl_points:.0f}p): ₹{initial_sl:.2f} | T1 (+{cfg.breakeven_trigger_points:.0f}p) | T2 (+{cfg.option_target_points:.0f}p): ₹{target_price:.2f}\n"
                         f"Logic: {full_reason}"
                     )
                     send_telegram_alert(msg, cfg)

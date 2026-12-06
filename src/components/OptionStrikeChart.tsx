@@ -19,6 +19,8 @@ interface OptionStrikeChartProps {
   rsiPeriod?: number;
   rsiWmaPeriod?: number;
   slLabel?: string;
+  target1Premium?: number;
+  target1Label?: string;
   targetLabel?: string;
 }
 
@@ -39,6 +41,8 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
   rsiPeriod = 4,
   rsiWmaPeriod = 21,
   slLabel,
+  target1Premium,
+  target1Label,
   targetLabel,
 }) => {
   const defaultRsi = showRsiOscillator ?? strategyMode === 'rsi_wma';
@@ -71,15 +75,19 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
       ? 'CANDLE SL'
       : strategyMode === 'keltner'
         ? 'KC MID SL'
-        : 'SL -40p');
+        : 'SL -20p');
 
   const resolvedTargetTag =
     targetLabel ??
-    (strategyMode === 'ema_st' ? 'TARGET +120p' : 'TARGET 1:2');
+    (strategyMode === 'ema_st' ? 'TARGET 2 +80p' : 'TARGET 1:2');
 
   const { minPrice, maxPrice, yScale, rsiScale, xScale, candleWidth } = useMemo(() => {
     let min = Math.min(slPremium, entryPremium, targetPremium);
     let max = Math.max(slPremium, entryPremium, targetPremium);
+    if (target1Premium !== undefined) {
+      min = Math.min(min, target1Premium);
+      max = Math.max(max, target1Premium);
+    }
     if (trailingSlPremium !== undefined) {
       min = Math.min(min, trailingSlPremium);
       max = Math.max(max, trailingSlPremium);
@@ -112,6 +120,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
     visibleBars,
     slPremium,
     trailingSlPremium,
+    target1Premium,
     entryPremium,
     targetPremium,
     priceBot,
@@ -303,6 +312,39 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
             );
           })}
 
+          {/* Option 1st Target Level (optional, e.g. +40p) */}
+          {target1Premium !== undefined && (
+            <g>
+              <line
+                x1={padLeft}
+                y1={yScale(target1Premium)}
+                x2={width - padRight}
+                y2={yScale(target1Premium)}
+                stroke="#10B981"
+                strokeWidth={1.3}
+                strokeDasharray="4 4"
+              />
+              <rect
+                x={width - padRight - 148}
+                y={yScale(target1Premium) - 18}
+                width={142}
+                height={16}
+                rx={4}
+                fill="#059669"
+              />
+              <text
+                x={width - padRight - 142}
+                y={yScale(target1Premium) - 6.5}
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontWeight="700"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {target1Label ?? 'T1 +40p'} ₹{target1Premium.toFixed(1)}
+              </text>
+            </g>
+          )}
+
           {/* Option Target Level */}
           <line
             x1={padLeft}
@@ -316,7 +358,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
           <rect
             x={padLeft + 8}
             y={yScale(targetPremium) - 20}
-            width={172}
+            width={186}
             height={18}
             rx={4}
             fill="#16A34A"

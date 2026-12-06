@@ -51,12 +51,12 @@ export const DEFAULT_CONFIG: StrategyConfig = {
   lotSize: 65,
   lots: 1,
   estimatedAtmPremium: 140,
-  stopLossPoints: 40,
-  targetPoints: 120,
+  stopLossPoints: 20,
+  targetPoints: 80,
   trailingSlPoints: 20,
   breakevenTriggerPoints: 40,
   trailStepPoints: 20,
-  targetLockPoints: 100,
+  targetLockPoints: 60,
   optionDelta: 0.55,
   maxTradesPerDay: 5,
   entryStartHhmm: '09:30',
@@ -286,9 +286,9 @@ export function evaluateOptionRiskTs(params: {
       exitTriggered: true,
       exitPrice: Number(trailingSl.toFixed(2)),
       exitReason: isInitial
-        ? 'EXIT_SL (40p)'
+        ? `EXIT_SL (-${cfg.stopLossPoints}p)`
         : target120Alerted
-          ? 'EXIT_TSL (+100p Lock)'
+          ? `EXIT_TSL (+${cfg.targetLockPoints}p Lock)`
           : 'EXIT_TSL',
       newTrailingSl: trailingSl,
       newHighSinceEntry: highSinceEntry,
@@ -297,29 +297,33 @@ export function evaluateOptionRiskTs(params: {
     };
   }
 
-  // 2. Update High Since Entry & Dynamic Step TSL (40 BE / +20 Step / +100 Lock at +120)
+  // 2. Update High Since Entry & Dynamic Step TSL
+  // (Initial SL -20p | 1st Target +40p -> Lock +20p | +20p Step Trail | 2nd Target +80p -> Lock +60p)
   const nextHigh = Number(Math.max(highSinceEntry, optionHigh).toFixed(2));
   const currentProfit = Number((nextHigh - entryPrice).toFixed(2));
   let newTsl = trailingSl;
   let milestoneNow = false;
 
-  if (currentProfit >= cfg.targetPoints) {
-    const locked100 = Number((entryPrice + cfg.targetLockPoints).toFixed(2));
-    if (locked100 > newTsl) {
-      newTsl = locked100;
-    }
-    if (!target120Alerted) {
-      milestoneNow = true;
-    }
-  } else if (currentProfit >= cfg.breakevenTriggerPoints) {
-    const stepsAbove40 = Math.floor(
+  const firstLockPts = Math.max(0, cfg.breakevenTriggerPoints - cfg.trailStepPoints);
+  if (currentProfit >= cfg.breakevenTriggerPoints) {
+    const stepsAboveT1 = Math.floor(
       (currentProfit - cfg.breakevenTriggerPoints) / Math.max(1, cfg.trailStepPoints)
     );
     const candidateTsl = Number(
-      (entryPrice + stepsAbove40 * cfg.trailStepPoints).toFixed(2)
+      (entryPrice + firstLockPts + stepsAboveT1 * cfg.trailStepPoints).toFixed(2)
     );
     if (candidateTsl > newTsl) {
       newTsl = candidateTsl;
+    }
+  }
+
+  if (currentProfit >= cfg.targetPoints) {
+    const lockedTarget = Number((entryPrice + cfg.targetLockPoints).toFixed(2));
+    if (lockedTarget > newTsl) {
+      newTsl = lockedTarget;
+    }
+    if (!target120Alerted) {
+      milestoneNow = true;
     }
   }
 
@@ -341,7 +345,7 @@ export function evaluateOptionRiskTs(params: {
   return {
     exitTriggered: false,
     exitPrice: null,
-    exitReason: milestoneNow ? 'TARGET_120_LOCKED' : 'HOLD',
+    exitReason: milestoneNow ? `TARGET_${cfg.targetPoints}_LOCKED` : 'HOLD',
     newTrailingSl: newTsl,
     newHighSinceEntry: nextHigh,
     target120Milestone: milestoneNow,

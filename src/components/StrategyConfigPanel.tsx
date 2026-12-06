@@ -27,7 +27,7 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
             Screener Parameters &amp; Option TSL Rules
           </h2>
           <p className="text-sm text-slate-500">
-            EMA 9/21 Crossover + Dual SuperTrend (21,1 &amp; 14,2) · Option 40-pt SL · +40p Breakeven · +20p Step Trail · +120p Target.
+            EMA 9/21 Crossover + Dual SuperTrend (21,1 &amp; 14,2) · Option -20p SL · 1st Target +40p (TSL +20p) · 2nd Target +80p (Lock +60p).
           </p>
         </div>
         <button
@@ -148,14 +148,14 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
           </div>
         </section>
 
-        {/* ATM Strike, Capital & Option 40/120 TSL Rules */}
+        {/* ATM Strike, Capital & Option 20/40/80 TSL Rules */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              ATM Strike, Lot Size (65) &amp; Option 40/120 TSL Rules
+              ATM Strike, Lot Size (65) &amp; Option 20 / 40 / 80 TSL Rules
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tracked directly on ATM Option premium: Initial SL -40p, Breakeven at +40p, +20p steps, +100p lock at +120p.
+              Tracked on ATM Option: Initial SL -20p · 1st Target +40p (locks +20p) · +20p Step Trail · 2nd Target +80p (locks +60p).
             </p>
           </div>
 
@@ -239,7 +239,7 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
                 value={config.stopLossPoints}
                 min={5}
                 onChange={(e) =>
-                  updateField('stopLossPoints', Number(e.target.value) || 40)
+                  updateField('stopLossPoints', Number(e.target.value) || 20)
                 }
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
               />
@@ -247,22 +247,27 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
-                Option Target (Pts)
+                2nd Target (Option Pts)
               </label>
               <input
                 type="number"
                 value={config.targetPoints}
                 min={20}
-                onChange={(e) =>
-                  updateField('targetPoints', Number(e.target.value) || 120)
-                }
+                onChange={(e) => {
+                  const t2 = Number(e.target.value) || 80;
+                  onChange({
+                    ...config,
+                    targetPoints: t2,
+                    targetLockPoints: Math.max(0, t2 - config.trailStepPoints),
+                  });
+                }}
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">
-                Breakeven Lock / Step Trail (Pts)
+                1st Target / 20p Trail Step (Pts)
               </label>
               <div className="flex gap-2">
                 <input
@@ -273,7 +278,7 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
                     updateField('breakevenTriggerPoints', Number(e.target.value) || 40)
                   }
                   className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
-                  title="Breakeven trigger points"
+                  title="1st Target / TSL activation points (40)"
                 />
                 <input
                   type="number"
@@ -285,10 +290,11 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
                       ...config,
                       trailStepPoints: step,
                       trailingSlPoints: step,
+                      targetLockPoints: Math.max(0, config.targetPoints - step),
                     });
                   }}
                   className="w-1/2 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg"
-                  title="Trailing step points"
+                  title="Trailing SL step over 1st target (20)"
                 />
               </div>
             </div>

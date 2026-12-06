@@ -34,7 +34,7 @@ class Config:
     simulated_atm_base_premium: float = ${cfg.estimatedAtmPremium.toFixed(1)}
     simulated_option_delta: float = ${cfg.optionDelta.toFixed(2)}
 
-    # Option Chart Risk Management (Exact 40-Pt SL / 120-Pt TSL Rules)
+    # Option Chart Risk Management (20-Pt SL / 1st Tgt 40p / 2nd Tgt 80p / 20p Trail over 40p)
     option_sl_points: float = ${cfg.stopLossPoints.toFixed(1)}
     option_target_points: float = ${cfg.targetPoints.toFixed(1)}
     breakeven_trigger_points: float = ${cfg.breakevenTriggerPoints.toFixed(1)}

@@ -1,4 +1,4 @@
-"""ATM Option Chart Exit & Trailing Stop-Loss (TSL) Engine (40-Pt SL / 120-Pt TSL)."""
+"""ATM Option Chart Exit & Trailing Stop-Loss (TSL) Engine (20-Pt SL / T1 40 / T2 80)."""
 
 from dataclasses import dataclass
 from config import Config
@@ -9,7 +9,7 @@ class TSLCheckResult:
     updated: bool
     exit_triggered: bool
     target_milestone_hit: bool
-    event_type: str  # "HOLD", "TSL_UPDATE", "TARGET_120", "EXIT_SL", "EXIT_TSL", "EXIT_REVERSAL"
+    event_type: str  # "HOLD", "TSL_UPDATE", "TARGET_2", "EXIT_SL", "EXIT_TSL", "EXIT_REVERSAL"
     message: str
     new_trailing_sl: float
     new_high_since_entry: float
@@ -22,7 +22,7 @@ def evaluate_option_risk(
     st1_green: bool,
     cfg: Config,
 ) -> TSLCheckResult:
-    """Evaluate 40-pt Initial SL, 20-pt Step TSL up to 120-pt Target, and ST(21,1) Reversal."""
+    """Evaluate 20-pt Initial SL, 1st Target +40p (20p TSL), and 2nd Target +80p, plus ST(21,1) Reversal."""
     entry_price = float(active_trade["entry_price"])
     option_type = str(active_trade["option_type"])
     high_since_entry = max(float(active_trade["high_since_entry"]), current_option_price)
@@ -69,32 +69,34 @@ def evaluate_option_risk(
             net_points=net_points,
         )
 
-    # 3. Dynamic Step TSL Ratchet & 120-Point Target Lock
+    # 3. Dynamic Step TSL Ratchet (20-pt TSL over 40-pt 1st Target -> +60p lock at 80-pt 2nd Target)
     new_tsl = trailing_sl
     target_hit_now = False
 
-    if current_profit >= cfg.option_target_points:
-        # Lock in at least +100 points profit when 120-pt target is reached
-        locked_100 = round(entry_price + cfg.target_lock_points, 2)
-        if locked_100 > new_tsl:
-            new_tsl = locked_100
-        if not target_alerted:
-            target_hit_now = True
-    elif current_profit >= cfg.breakeven_trigger_points:
-        # At +40 -> Breakeven (Entry); every additional +20 -> +20 lock (High - 40)
-        steps_above_40 = int((current_profit - cfg.breakeven_trigger_points) // cfg.trail_step_points)
-        candidate_tsl = round(entry_price + (steps_above_40 * cfg.trail_step_points), 2)
+    first_lock_pts = max(0.0, cfg.breakeven_trigger_points - cfg.trail_step_points)
+    if current_profit >= cfg.breakeven_trigger_points:
+        # At +40 -> lock +20; every additional +20 -> +20 lock (+60 at +80, +80 at +100...)
+        steps_above_t1 = int((current_profit - cfg.breakeven_trigger_points) // max(1.0, cfg.trail_step_points))
+        candidate_tsl = round(entry_price + first_lock_pts + (steps_above_t1 * cfg.trail_step_points), 2)
         if candidate_tsl > new_tsl:
             new_tsl = candidate_tsl
+
+    if current_profit >= cfg.option_target_points:
+        # Lock in at least +60 points profit when 80-pt 2nd target is reached
+        locked_target = round(entry_price + cfg.target_lock_points, 2)
+        if locked_target > new_tsl:
+            new_tsl = locked_target
+        if not target_alerted:
+            target_hit_now = True
 
     if target_hit_now:
         return TSLCheckResult(
             updated=True,
             exit_triggered=False,
             target_milestone_hit=True,
-            event_type="TARGET_120",
+            event_type="TARGET_2",
             message=(
-                f"TARGET 120 PTS ACHIEVED — BOOK / TRAIL TIGHT: {active_trade['strike_label']} "
+                f"2ND TARGET {cfg.option_target_points:.0f} PTS ACHIEVED — BOOK / TRAIL TIGHT: {active_trade['strike_label']} "
                 f"reached ₹{high_since_entry:.2f} (+{current_profit:.2f} pts) | "
                 f"TSL locked at ₹{new_tsl:.2f} (+{cfg.target_lock_points:.0f} pts)"
             ),

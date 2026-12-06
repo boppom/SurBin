@@ -1,4 +1,4 @@
-"""60-Candle Backtest for EMA 9/21 Crossover + Dual SuperTrend with Option 40/120 TSL."""
+"""60-Candle Backtest for EMA 9/21 Crossover + Dual SuperTrend with Option 20/40/80 TSL."""
 
 from dataclasses import dataclass
 import pandas as pd

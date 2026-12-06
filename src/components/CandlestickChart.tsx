@@ -17,8 +17,12 @@ interface CandlestickChartProps {
     entryPremium: number;
     slValue: number;
     trailingSlValue: number;
+    target1Value?: number;
     targetValue: number;
     capitalRequired: number;
+    slPoints?: number;
+    target1Points?: number;
+    targetPoints?: number;
   };
   title?: string;
   headerActions?: React.ReactNode;
@@ -125,13 +129,18 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
               Entry: ₹{optionSummary.entryPremium.toFixed(2)}
             </span>
             <span className="text-red-700 font-bold">
-              SL Value (-40p): ₹{optionSummary.slValue.toFixed(2)}
+              SL (-{optionSummary.slPoints ?? 20}p): ₹{optionSummary.slValue.toFixed(2)}
             </span>
             <span className="text-amber-700 font-semibold">
               TSL: ₹{optionSummary.trailingSlValue.toFixed(2)}
             </span>
+            {optionSummary.target1Value !== undefined && (
+              <span className="text-emerald-700 font-semibold">
+                T1 (+{optionSummary.target1Points ?? 40}p): ₹{optionSummary.target1Value.toFixed(2)}
+              </span>
+            )}
             <span className="text-emerald-700 font-bold">
-              Target Value (+120p): ₹{optionSummary.targetValue.toFixed(2)}
+              T2 (+{optionSummary.targetPoints ?? 80}p): ₹{optionSummary.targetValue.toFixed(2)}
             </span>
           </div>
           <span className="font-bold text-slate-900">
