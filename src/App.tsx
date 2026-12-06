@@ -48,8 +48,8 @@ import { TodayTradesPnLCard } from './components/TodayTradesPnLCard';
 import {
   AlertOrder,
   Candle,
-  MarketRegime,
   PythonFileItem,
+  ScannerBacktestName,
   StrategyConfig,
   TodayTradeEntry,
 } from './types/screener';
@@ -66,9 +66,10 @@ import {
   evaluateOptionRiskTs,
   formatFyersOptionSymbol,
   generateNiftyDataset,
+  generateSixMonthFallbackCandles,
   getIndicatorChecklist,
   getRealtimeEmaVerdict,
-  run60BarBacktest,
+  runMultiScannerSixMonthBacktest,
   scanDayFromFirstCandle,
   scanKeltnerScanner,
   scanRsiWmaScanner,
@@ -93,7 +94,7 @@ const NAV_ITEMS: Array<{
   { id: 'screener', label: 'EMA + ST Screener', icon: Activity },
   { id: 'keltner', label: 'Keltner (50,1) Scanner', icon: Layers },
   { id: 'rsi_wma', label: 'RSI(4) + WMA(21)', icon: TrendingUp },
-  { id: 'backtest', label: '60-Bar Backtest', icon: BarChart3 },
+  { id: 'backtest', label: '6-Month Backtest', icon: BarChart3 },
   { id: 'journal', label: 'Trade Journal', icon: BookOpen },
   { id: 'code', label: 'Python Codebase', icon: Code2 },
   { id: 'config', label: 'Strategy & Alerts', icon: SlidersHorizontal },
@@ -128,7 +129,26 @@ export default function App() {
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<StrategyConfig>(DEFAULT_CONFIG);
-  const [regime, setRegime] = useState<MarketRegime>('LIVE_60');
+  const [sixMonthCandles, setSixMonthCandles] = useState<Candle[]>(() =>
+    generateSixMonthFallbackCandles()
+  );
+  const [sixMonthMeta, setSixMonthMeta] = useState<{
+    sourceLabel: string;
+    real15mCount: number;
+    expanded60mCount: number;
+    loading: boolean;
+    error: string | null;
+  }>({
+    sourceLabel: '6-Month Fallback Dataset',
+    real15mCount: 0,
+    expanded60mCount: 0,
+    loading: false,
+    error: null,
+  });
+  const [backtestScanner, setBacktestScanner] =
+    useState<ScannerBacktestName>('RSI(4)/WMA(21)');
+  const [backtestApplyRegimeGate, setBacktestApplyRegimeGate] = useState(true);
+  const hasFetchedSixMonthRef = useRef(false);
   const [candles, setCandles] = useState<Candle[]>(() =>
     generateNiftyDataset('TWO_WAY_SWING')
   );
@@ -207,14 +227,57 @@ export default function App() {
     [computedBars, config, liveChainByWeek, liveExpiryByWeek]
   );
 
-  const backtestCandles = useMemo(
-    () => (regime === 'LIVE_60' ? candles : generateNiftyDataset(regime)),
-    [regime, candles]
+  const multiBacktestSummary = useMemo(
+    () =>
+      runMultiScannerSixMonthBacktest(
+        sixMonthCandles,
+        config,
+        backtestApplyRegimeGate
+      ),
+    [sixMonthCandles, config, backtestApplyRegimeGate]
   );
-  const backtestSummary = useMemo(
-    () => run60BarBacktest(backtestCandles, config, 60),
-    [backtestCandles, config]
-  );
+
+  const fetchSixMonthBacktest = async () => {
+    setSixMonthMeta((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const resp = await fetch('/api/nifty-backtest');
+      const data = (await resp.json()) as {
+        ok: boolean;
+        source?: string;
+        real15mCount?: number;
+        expanded60mCount?: number;
+        candles?: Candle[];
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.candles || data.candles.length < 100) {
+        throw new Error(data.error ?? '6-month history feed unavailable');
+      }
+      setSixMonthCandles(data.candles);
+      setSixMonthMeta({
+        sourceLabel: 'Yahoo Finance Live Hybrid (60d 15m + 6m 60m)',
+        real15mCount: data.real15mCount ?? 0,
+        expanded60mCount: data.expanded60mCount ?? 0,
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setSixMonthMeta((prev) => ({
+        ...prev,
+        loading: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to fetch 6-month NIFTY history',
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'backtest' && !hasFetchedSixMonthRef.current) {
+      hasFetchedSixMonthRef.current = true;
+      void fetchSixMonthBacktest();
+    }
+  }, [activeTab]);
 
   const activeSide: 'CE' | 'PE' =
     emaVerdict.status === 'BUY_CE'
@@ -2524,12 +2587,15 @@ export default function App() {
 
           {activeTab === 'backtest' && (
             <BacktestView
-              summary={backtestSummary}
-              regime={regime}
-              onRegimeChange={setRegime}
-              slPoints={config.stopLossPoints}
-              targetPoints={config.targetPoints}
-              trailingSlPoints={config.trailStepPoints}
+              multiSummary={multiBacktestSummary}
+              selectedScanner={backtestScanner}
+              onSelectScanner={setBacktestScanner}
+              applyRegimeGate={backtestApplyRegimeGate}
+              onToggleRegimeGate={() => setBacktestApplyRegimeGate((v) => !v)}
+              dataMeta={sixMonthMeta}
+              onRefreshSixMonth={() => {
+                void fetchSixMonthBacktest();
+              }}
             />
           )}
 

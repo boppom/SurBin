@@ -415,6 +415,175 @@ async function startServer() {
     }
   });
 
+  app.get('/api/nifty-backtest', async (_req, res) => {
+    try {
+      const formatIstFull = (epochSec: number) => {
+        const parts = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          year: '2-digit',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(epochSec * 1000));
+        const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+        const hhmm = `${get('hour')}:${get('minute')}`;
+        return { label: `${get('day')} ${get('month')} ${get('year')} ${hhmm}`, hhmm };
+      };
+
+      const fetchSeries = async (symbol: string, interval: '15m' | '60m', range: '60d' | '6mo') => {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+          symbol
+        )}?interval=${interval}&range=${range}`;
+        const r = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36' },
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!r.ok) throw new Error(`Yahoo ${symbol} ${interval} returned ${r.status}`);
+        const json = (await r.json()) as {
+          chart?: {
+            result?: Array<{
+              timestamp?: number[];
+              indicators?: {
+                quote?: Array<{
+                  open?: Array<number | null>;
+                  high?: Array<number | null>;
+                  low?: Array<number | null>;
+                  close?: Array<number | null>;
+                  volume?: Array<number | null>;
+                }>;
+              };
+            }>;
+          };
+        };
+        const res0 = json.chart?.result?.[0];
+        const tsArr = res0?.timestamp ?? [];
+        const q = res0?.indicators?.quote?.[0];
+        const rows: Array<{
+          ts: number;
+          open: number;
+          high: number;
+          low: number;
+          close: number;
+          volume: number;
+        }> = [];
+        if (!q) return rows;
+        for (let i = 0; i < tsArr.length; i++) {
+          const o = q.open?.[i];
+          const h = q.high?.[i];
+          const l = q.low?.[i];
+          const c = q.close?.[i];
+          if (o == null || h == null || l == null || c == null) continue;
+          rows.push({
+            ts: tsArr[i],
+            open: Number(o),
+            high: Number(h),
+            low: Number(l),
+            close: Number(c),
+            volume: Math.round(q.volume?.[i] ?? 0),
+          });
+        }
+        return rows;
+      };
+
+      const [idx15Res, vol15Res, idx60Res, vol60Res] = await Promise.allSettled([
+        fetchSeries('^NSEI', '15m', '60d'),
+        fetchSeries('NIFTYBEES.NS', '15m', '60d'),
+        fetchSeries('^NSEI', '60m', '6mo'),
+        fetchSeries('NIFTYBEES.NS', '60m', '6mo'),
+      ]);
+
+      const idx15 = idx15Res.status === 'fulfilled' ? idx15Res.value : [];
+      const vol15 = vol15Res.status === 'fulfilled' ? vol15Res.value : [];
+      const idx60 = idx60Res.status === 'fulfilled' ? idx60Res.value : [];
+      const vol60 = vol60Res.status === 'fulfilled' ? vol60Res.value : [];
+
+      if (idx15.length === 0 && idx60.length === 0) {
+        throw new Error('Unable to fetch 6-month NIFTY 50 history');
+      }
+
+      const vol15Map = new Map<number, number>();
+      for (const v of vol15) if (v.volume > 0) vol15Map.set(Math.floor(v.ts / 900) * 900, v.volume);
+      const vol60Map = new Map<number, number>();
+      for (const v of vol60) if (v.volume > 0) vol60Map.set(Math.floor(v.ts / 3600) * 3600, v.volume);
+
+      const first15Ts = idx15.length > 0 ? idx15[0].ts : Number.MAX_SAFE_INTEGER;
+      const expandedBars: CandlePoint[] = [];
+
+      for (const hb of idx60.filter((b) => b.ts + 3600 <= first15Ts)) {
+        const vol = hb.volume > 0 ? hb.volume : vol60Map.get(Math.floor(hb.ts / 3600) * 3600) ?? 180000;
+        const { label, hhmm } = formatIstFull(hb.ts);
+        if (hhmm >= '15:15') {
+          expandedBars.push({
+            time: label,
+            open: Number(hb.open.toFixed(2)),
+            high: Number(hb.high.toFixed(2)),
+            low: Number(hb.low.toFixed(2)),
+            close: Number(hb.close.toFixed(2)),
+            volume: Math.max(1000, vol),
+          });
+          continue;
+        }
+        const bull = hb.close >= hb.open;
+        const wp1 = bull ? hb.low + (hb.open - hb.low) * 0.25 : hb.high - (hb.high - hb.open) * 0.25;
+        const wp2 = bull ? hb.low + (hb.high - hb.low) * 0.55 : hb.high - (hb.high - hb.low) * 0.55;
+        const wp3 = bull ? hb.high - (hb.high - hb.close) * 0.2 : hb.low + (hb.close - hb.low) * 0.2;
+        const anchors = [hb.open, wp1, wp2, wp3, hb.close];
+        const subVol = Math.max(1000, Math.round(vol / 4));
+        for (let s = 0; s < 4; s++) {
+          const so = anchors[s];
+          const sc = anchors[s + 1];
+          let sh = Math.max(so, sc);
+          let sl = Math.min(so, sc);
+          if (bull) {
+            if (s === 0) sl = hb.low;
+            if (s === 2) sh = hb.high;
+          } else {
+            if (s === 0) sh = hb.high;
+            if (s === 2) sl = hb.low;
+          }
+          expandedBars.push({
+            time: formatIstFull(hb.ts + s * 900).label,
+            open: Number(so.toFixed(2)),
+            high: Number(sh.toFixed(2)),
+            low: Number(sl.toFixed(2)),
+            close: Number(sc.toFixed(2)),
+            volume: subVol,
+          });
+        }
+      }
+
+      const real15Bars: CandlePoint[] = idx15.map((b) => ({
+        time: formatIstFull(b.ts).label,
+        open: Number(b.open.toFixed(2)),
+        high: Number(b.high.toFixed(2)),
+        low: Number(b.low.toFixed(2)),
+        close: Number(b.close.toFixed(2)),
+        volume: b.volume > 0 ? b.volume : vol15Map.get(Math.floor(b.ts / 900) * 900) ?? 150000,
+      }));
+
+      const combined = [...expandedBars, ...real15Bars];
+      const fromDate = combined[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
+      const toDate = combined[combined.length - 1]?.time.split(' ').slice(0, 3).join(' ') ?? '';
+
+      res.json({
+        ok: true,
+        source: 'yahoo_6mo_hybrid_15m',
+        real15mCount: real15Bars.length,
+        expanded60mCount: expandedBars.length,
+        fromDate,
+        toDate,
+        candles: combined,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to fetch 6-month NIFTY history',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

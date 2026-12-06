@@ -1,314 +1,969 @@
-import React, { useMemo } from 'react';
-import { BacktestSummary, MarketRegime } from '../types/screener';
+import React, { useMemo, useState } from 'react';
+import {
+  Download,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  MultiScannerBacktestSummary,
+  ScannerBacktestName,
+  ScannerSixMonthReport,
+} from '../types/screener';
+import { CopyStrikeButton } from './CopyStrikeButton';
 
-interface BacktestViewProps {
-  summary: BacktestSummary;
-  regime: MarketRegime;
-  onRegimeChange: (regime: MarketRegime) => void;
-  slPoints: number;
-  targetPoints: number;
-  trailingSlPoints: number;
+interface BacktestDataMeta {
+  sourceLabel: string;
+  real15mCount: number;
+  expanded60mCount: number;
+  loading: boolean;
+  error: string | null;
 }
 
-const REGIME_OPTIONS: Array<{ id: MarketRegime; label: string }> = [
-  { id: 'LIVE_60', label: 'Live NSE (Last 60 Bars)' },
-  { id: 'TWO_WAY_SWING', label: 'Two-Way Volatile (CE + PE)' },
-  { id: 'SCREENSHOT_TREND', label: 'Rally Stress Test' },
-  { id: 'BEAR_REVERSAL', label: 'Bearish Breakdown' },
+interface BacktestViewProps {
+  multiSummary: MultiScannerBacktestSummary;
+  selectedScanner: ScannerBacktestName;
+  onSelectScanner: (scanner: ScannerBacktestName) => void;
+  applyRegimeGate: boolean;
+  onToggleRegimeGate: () => void;
+  dataMeta: BacktestDataMeta;
+  onRefreshSixMonth: () => void;
+}
+
+const SCANNER_ORDER: ScannerBacktestName[] = [
+  'RSI(4)/WMA(21)',
+  'Keltner (50,1)',
+  'EMA+ST',
 ];
 
+const SCANNER_META: Record<
+  ScannerBacktestName,
+  {
+    color: string;
+    badgeBg: string;
+    borderActive: string;
+    shortRule: string;
+  }
+> = {
+  'RSI(4)/WMA(21)': {
+    color: '#7C3AED',
+    badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
+    borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
+    shortRule: 'EMA(14) filter · Candle H/L trigger · 0.5R at 1:1 & 1.5R at 1:2 TSL',
+  },
+  'Keltner (50,1)': {
+    color: '#059669',
+    badgeBg: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    borderActive: 'border-emerald-600 ring-2 ring-emerald-500/20',
+    shortRule: 'KC(50,1) + Vol breakout · KC Mid SL · 1:2 Target with TSL',
+  },
+  'EMA+ST': {
+    color: '#2563EB',
+    badgeBg: 'bg-blue-50 text-blue-800 border-blue-200',
+    borderActive: 'border-blue-600 ring-2 ring-blue-500/20',
+    shortRule: 'EMA 9/21 + Dual ST(21,1 & 14,2) · -40p SL · +20p Step TSL · +120p Tgt',
+  },
+};
+
+function formatInrSigned(val: number): string {
+  const abs = Math.abs(val).toLocaleString('en-IN', {
+    maximumFractionDigits: 0,
+  });
+  return val >= 0 ? `+₹${abs}` : `-₹${abs}`;
+}
+
+function formatInrPlain(val: number): string {
+  return `₹${Math.abs(val).toLocaleString('en-IN', {
+    maximumFractionDigits: 0,
+  })}`;
+}
+
 export const BacktestView: React.FC<BacktestViewProps> = ({
-  summary,
-  regime,
-  onRegimeChange,
-  slPoints,
-  targetPoints,
-  trailingSlPoints,
+  multiSummary,
+  selectedScanner,
+  onSelectScanner,
+  applyRegimeGate,
+  onToggleRegimeGate,
+  dataMeta,
+  onRefreshSixMonth,
 }) => {
+  const [tradeFilter, setTradeFilter] = useState<'ALL' | 'WINS' | 'LOSSES' | 'CE' | 'PE'>('ALL');
+  const [showAllTrades, setShowAllTrades] = useState(false);
+
+  const activeReport: ScannerSixMonthReport = multiSummary.reports[selectedScanner];
+
+  const rankedScanners = useMemo(() => {
+    const sorted = [...SCANNER_ORDER].sort(
+      (a, b) => multiSummary.reports[b].netInr - multiSummary.reports[a].netInr
+    );
+    const rankMap: Record<ScannerBacktestName, number> = {
+      'RSI(4)/WMA(21)': 1,
+      'Keltner (50,1)': 2,
+      'EMA+ST': 3,
+    };
+    sorted.forEach((name, idx) => {
+      rankMap[name] = idx + 1;
+    });
+    return rankMap;
+  }, [multiSummary]);
+
   const chartData = useMemo(() => {
-    const pts = summary.equityCurve;
-    const width = 880;
-    const height = 210;
-    const padL = 56;
+    const width = 920;
+    const height = 255;
+    const padL = 68;
     const padR = 24;
-    const padT = 18;
-    const padB = 28;
-    const vals = pts.map((p) => p.equityInr);
-    const minV = Math.min(0, ...vals);
-    const maxV = Math.max(1000, ...vals);
-    const span = Math.max(500, maxV - minV);
+    const padT = 22;
+    const padB = 32;
+
+    const allVals = SCANNER_ORDER.flatMap((name) =>
+      multiSummary.reports[name].equityCurve.map((p) => p.equityInr)
+    );
+    const minV = Math.min(0, ...allVals);
+    const maxV = Math.max(2000, ...allVals);
+    const span = Math.max(2000, maxV - minV);
     const lo = minV - span * 0.1;
-    const hi = maxV + span * 0.1;
+    const hi = maxV + span * 0.12;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
 
-    const xScale = (i: number) =>
-      padL + (i / Math.max(1, pts.length - 1)) * plotW;
     const yScale = (v: number) => padT + ((hi - v) / (hi - lo)) * plotH;
 
-    const pathD = pts
-      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(p.equityInr).toFixed(1)}`)
-      .join(' ');
+    const series = SCANNER_ORDER.map((name) => {
+      const curve = multiSummary.reports[name].equityCurve;
+      const denom = Math.max(1, curve.length - 1);
+      const pts = curve.map((pt, idx) => ({
+        x: padL + (idx / denom) * plotW,
+        y: yScale(pt.equityInr),
+        equityInr: pt.equityInr,
+        label: pt.label,
+      }));
+      const pathD = pts
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' ');
+      return {
+        name,
+        color: SCANNER_META[name].color,
+        pathD,
+        lastPt: pts[pts.length - 1] ?? null,
+        finalInr: multiSummary.reports[name].netInr,
+      };
+    });
 
-    return { width, height, padL, padR, padT, padB, lo, hi, xScale, yScale, pathD };
-  }, [summary.equityCurve]);
+    const yTicks = [hi, (hi + 0) / 2, 0, lo < -500 ? lo : null].filter(
+      (v): v is number => v !== null
+    );
+
+    return { width, height, padL, padR, padT, padB, lo, hi, yScale, series, yTicks };
+  }, [multiSummary]);
+
+  const filteredTrades = useMemo(() => {
+    return activeReport.trades.filter((t) => {
+      if (tradeFilter === 'WINS') return t.pnlPoints > 0;
+      if (tradeFilter === 'LOSSES') return t.pnlPoints <= 0;
+      if (tradeFilter === 'CE') return t.direction === 'CE';
+      if (tradeFilter === 'PE') return t.direction === 'PE';
+      return true;
+    });
+  }, [activeReport.trades, tradeFilter]);
+
+  const displayedTrades = useMemo(() => {
+    const rev = [...filteredTrades].reverse();
+    return showAllTrades ? rev : rev.slice(0, 50);
+  }, [filteredTrades, showAllTrades]);
+
+  const handleExportBacktestCsv = () => {
+    const headers = [
+      'TradeNo',
+      'Scanner',
+      'EntryTime',
+      'ExitTime',
+      'Direction',
+      'Strike',
+      'Symbol',
+      'Qty',
+      'OptEntry',
+      'OptInitialSL',
+      'OptTSLExit',
+      'OptTarget',
+      'OptExit',
+      'EntrySpot',
+      'ExitSpot',
+      'CapitalRequiredINR',
+      'ExitReason',
+      'PnLPts',
+      'PnLINR',
+    ];
+    const rows = activeReport.trades.map((t) =>
+      [
+        t.tradeNo,
+        selectedScanner,
+        `"${t.entryTime}"`,
+        `"${t.exitTime}"`,
+        t.direction,
+        t.atmStrike,
+        t.fyersSymbol,
+        t.quantity,
+        t.estPremium,
+        t.optionInitialSl,
+        t.optionTrailingSlExit,
+        t.optionTargetPrice,
+        t.optionExitPrice,
+        t.entrySpot,
+        t.exitSpot,
+        t.capitalRequired,
+        t.exitReason,
+        t.pnlPoints,
+        t.pnlInr,
+      ].join(',')
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nifty_6m_backtest_${selectedScanner.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const monthTotals = useMemo(() => {
+    const rows = activeReport.monthlyBreakdown;
+    const trades = rows.reduce((s, r) => s + r.trades, 0);
+    const wins = rows.reduce((s, r) => s + r.wins, 0);
+    const losses = rows.reduce((s, r) => s + r.losses, 0);
+    const netPts = rows.reduce((s, r) => s + r.netPoints, 0);
+    const netInr = rows.reduce((s, r) => s + r.netInr, 0);
+    const worstDd = rows.reduce((m, r) => Math.max(m, r.maxDrawdownInr), 0);
+    return {
+      trades,
+      wins,
+      losses,
+      winRate: trades > 0 ? Number(((wins / trades) * 100).toFixed(1)) : 0,
+      netPts: Number(netPts.toFixed(1)),
+      netInr: Number(netInr.toFixed(0)),
+      worstDd,
+    };
+  }, [activeReport.monthlyBreakdown]);
 
   return (
     <div className="space-y-6">
-      {/* Header & Regime Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">
-            60-Candle Backtest ({summary.barsTested} × 15m Bars)
-          </h2>
-          <p className="text-sm text-slate-500">
-            EMA 9/21 crossover + Dual SuperTrend (21,1 &amp; 14,2) · Option -{slPoints}p SL · +{trailingSlPoints}p Step TSL · +{targetPoints}p Target
+      {/* Header & Controls */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">
+              6-Month Multi-Scanner Backtest (All 3 Scanners)
+            </h2>
+            <span className="px-2.5 py-0.5 text-[11px] font-mono font-semibold rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+              {dataMeta.loading ? 'Syncing 6M History...' : dataMeta.sourceLabel}
+            </span>
+          </div>
+          <p className="text-xs sm:text-sm text-slate-500 font-mono tabular-nums">
+            {multiSummary.fromDate || '—'} → {multiSummary.toDate || '—'} ·{' '}
+            {multiSummary.tradingDays} Trading Days ·{' '}
+            {multiSummary.totalBars.toLocaleString('en-IN')} × 15m Bars
+            {dataMeta.real15mCount > 0 &&
+              ` (${dataMeta.real15mCount.toLocaleString('en-IN')} real 15m + ${dataMeta.expanded60mCount.toLocaleString('en-IN')} 60m→15m)`}
           </p>
+          {dataMeta.error && (
+            <p className="text-xs text-amber-700 font-medium">
+              Note: {dataMeta.error} (showing 6-month fallback dataset)
+            </p>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
-          {REGIME_OPTIONS.map((opt) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleRegimeGate}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              applyRegimeGate
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+            }`}
+          >
+            {applyRegimeGate ? (
+              <ShieldCheck className="w-4 h-4 text-emerald-700" />
+            ) : (
+              <ShieldAlert className="w-4 h-4 text-amber-700" />
+            )}
+            <span>
+              Market Regime Gate: {applyRegimeGate ? 'ON (No Sideways)' : 'OFF (All Signals)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRefreshSixMonth}
+            disabled={dataMeta.loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${dataMeta.loading ? 'animate-spin' : ''}`} />
+            <span>{dataMeta.loading ? 'Fetching 6M...' : 'Refresh 6M Data'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3-Scanner Summary Comparison Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {SCANNER_ORDER.map((name) => {
+          const rep = multiSummary.reports[name];
+          const isSelected = selectedScanner === name;
+          const meta = SCANNER_META[name];
+          const rank = rankedScanners[name];
+
+          return (
             <button
-              key={opt.id}
+              key={name}
               type="button"
-              onClick={() => onRegimeChange(opt.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                regime === opt.id
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={() => onSelectScanner(name)}
+              className={`text-left bg-white rounded-xl border p-4 transition-all cursor-pointer space-y-3 ${
+                isSelected
+                  ? meta.borderActive
+                  : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              {opt.label}
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: meta.color }}
+                    />
+                    <span className="text-sm font-bold text-slate-900">{name}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{meta.shortRule}</p>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border shrink-0 ${
+                    rank === 1
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  #{rank} {isSelected ? '· Active' : ''}
+                </span>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-100">
+                <div>
+                  <p className="text-[11px] text-slate-500">6-Month Net P&amp;L</p>
+                  <p
+                    className={`text-xl font-extrabold font-mono tabular-nums ${
+                      rep.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatInrSigned(rep.netInr)}
+                  </p>
+                </div>
+                <div className="text-right font-mono tabular-nums">
+                  <p
+                    className={`text-xs font-bold ${
+                      rep.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {rep.netPoints >= 0 ? '+' : ''}
+                    {rep.netPoints.toFixed(1)} pts
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    ROI {rep.roiPercent >= 0 ? '+' : ''}
+                    {rep.roiPercent}%
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs font-mono tabular-nums">
+                <div>
+                  <p className="text-[10px] text-slate-500 uppercase">Win Rate</p>
+                  <p className="font-bold text-slate-900">{rep.winRate}%</p>
+                  <p className="text-[10px] text-slate-500">
+                    {rep.wins}W / {rep.losses}L
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-slate-500 uppercase">Max DD</p>
+                  <p className="font-bold text-red-700">-{formatInrPlain(rep.maxDrawdownInr)}</p>
+                  <p className="text-[10px] text-slate-500">-{rep.maxDrawdownPoints.toFixed(0)}p</p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-slate-500 uppercase">PF / Exp</p>
+                  <p className="font-bold text-slate-900">PF {rep.profitFactor.toFixed(2)}</p>
+                  <p
+                    className={`text-[10px] ${
+                      rep.expectancyInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatInrSigned(rep.expectancyInr)}/tr
+                  </p>
+                </div>
+              </div>
             </button>
-          ))}
-        </div>
+          );
+        })}
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Total Trades (60 Bars)</p>
-          <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-            {summary.totalTrades}
-          </p>
-          <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
-            {summary.wins} Wins · {summary.losses} Losses · {summary.winRate}% Win Rate
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Net Option Points</p>
-          <p
-            className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-              summary.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
-            }`}
-          >
-            {summary.netPoints >= 0 ? '+' : ''}
-            {summary.netPoints.toFixed(1)} pts
-          </p>
-          <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
-            Max Drawdown {summary.maxDrawdownPoints.toFixed(1)} pts
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Option Net P&amp;L (Lot 65)</p>
-          <p
-            className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
-              summary.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
-            }`}
-          >
-            {summary.netInr >= 0 ? '+' : '-'}₹
-            {Math.abs(summary.netInr).toLocaleString('en-IN', {
-              maximumFractionDigits: 0,
-            })}
-          </p>
-          <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
-            ROI on Capital: {summary.roiPercent >= 0 ? '+' : ''}
-            {summary.roiPercent}%
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Avg Capital Required / Trade</p>
-          <p className="text-2xl font-bold font-mono tabular-nums text-blue-700 mt-1">
-            ₹{summary.avgCapitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-          </p>
-          <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
-            ATM Option Buying (1x Lot)
-          </p>
-        </div>
-      </div>
-
-      {/* Equity Curve */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <div className="flex items-center justify-between gap-4 mb-3">
+      {/* All-3 Comparison Matrix Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              60-Bar Cumulative Equity Curve (₹ INR)
+              6-Month Performance Matrix — All 3 Scanners
             </h3>
             <p className="text-xs text-slate-500">
-              Tracked on ATM Option Chart: -{slPoints}p Initial SL · +40p Breakeven · +{trailingSlPoints}p Step Trail · +{targetPoints}p Target (+100p Lock)
+              Click any scanner row to inspect its month-by-month table and full trade ledger
             </p>
           </div>
-          <span className="text-xs font-mono tabular-nums text-slate-600">
-            {summary.trades.length} executed signals
+          <span className="text-xs font-mono text-slate-500">
+            Intraday 09:15–15:00 · EOD Square-Off 15:15 IST
           </span>
         </div>
 
-        <div className="w-full overflow-x-auto">
-          <svg viewBox={`0 0 ${chartData.width} ${chartData.height}`} className="w-full h-auto min-w-[540px]">
-            {/* Zero baseline */}
-            <line
-              x1={chartData.padL}
-              y1={chartData.yScale(0)}
-              x2={chartData.width - chartData.padR}
-              y2={chartData.yScale(0)}
-              stroke="#CBD5E1"
-              strokeDasharray="4 4"
-            />
-            <text
-              x={chartData.padL - 8}
-              y={chartData.yScale(0) + 4}
-              textAnchor="end"
-              fontSize="10"
-              fontFamily="JetBrains Mono, monospace"
-              fill="#64748B"
-            >
-              ₹0
-            </text>
-            <text
-              x={chartData.padL - 8}
-              y={chartData.padT + 8}
-              textAnchor="end"
-              fontSize="10"
-              fontFamily="JetBrains Mono, monospace"
-              fill="#64748B"
-            >
-              ₹{Math.round(chartData.hi).toLocaleString('en-IN')}
-            </text>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                <th className="py-2.5 px-4">Scanner</th>
+                <th className="py-2.5 px-3 text-right">Trades</th>
+                <th className="py-2.5 px-3 text-right">Win Rate</th>
+                <th className="py-2.5 px-3 text-right">CE / PE Win %</th>
+                <th className="py-2.5 px-3 text-right">Net Pts</th>
+                <th className="py-2.5 px-3 text-right">Net P&amp;L (₹)</th>
+                <th className="py-2.5 px-3 text-right">ROI %</th>
+                <th className="py-2.5 px-3 text-right">Max Drawdown</th>
+                <th className="py-2.5 px-3 text-right">Profit Factor</th>
+                <th className="py-2.5 px-3 text-right">Avg Win / Loss</th>
+                <th className="py-2.5 px-4 text-right">Expectancy</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">
+              {SCANNER_ORDER.map((name) => {
+                const rep = multiSummary.reports[name];
+                const selected = selectedScanner === name;
+                return (
+                  <tr
+                    key={name}
+                    onClick={() => onSelectScanner(name)}
+                    className={`cursor-pointer transition-colors ${
+                      selected ? 'bg-slate-100/80' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <td className="py-3 px-4 font-sans font-semibold text-slate-900 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: SCANNER_META[name].color }}
+                        />
+                        <span>{name}</span>
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right text-slate-800 whitespace-nowrap">
+                      {rep.totalTrades}{' '}
+                      <span className="text-[11px] text-slate-500">
+                        ({rep.wins}W/{rep.losses}L)
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-bold text-slate-900">
+                      {rep.winRate}%
+                    </td>
+                    <td className="py-3 px-3 text-right text-slate-600 whitespace-nowrap">
+                      {rep.ceWinRate}% / {rep.peWinRate}%
+                    </td>
+                    <td
+                      className={`py-3 px-3 text-right font-semibold ${
+                        rep.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {rep.netPoints >= 0 ? '+' : ''}
+                      {rep.netPoints.toFixed(1)}p
+                    </td>
+                    <td
+                      className={`py-3 px-3 text-right font-bold whitespace-nowrap ${
+                        rep.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {formatInrSigned(rep.netInr)}
+                    </td>
+                    <td
+                      className={`py-3 px-3 text-right font-semibold ${
+                        rep.roiPercent >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {rep.roiPercent >= 0 ? '+' : ''}
+                      {rep.roiPercent}%
+                    </td>
+                    <td className="py-3 px-3 text-right text-red-700 whitespace-nowrap">
+                      -{formatInrPlain(rep.maxDrawdownInr)}{' '}
+                      <span className="text-[11px] text-slate-500">
+                        (-{rep.maxDrawdownPct}%)
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right font-semibold text-slate-900">
+                      {rep.profitFactor.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right text-slate-700 whitespace-nowrap">
+                      <span className="text-emerald-700">+₹{rep.avgWinInr.toLocaleString('en-IN')}</span>{' '}
+                      /{' '}
+                      <span className="text-red-700">-₹{rep.avgLossInr.toLocaleString('en-IN')}</span>
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right font-bold whitespace-nowrap ${
+                        rep.expectancyInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {formatInrSigned(rep.expectancyInr)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
-            <path
-              d={chartData.pathD}
-              fill="none"
-              stroke={summary.netInr >= 0 ? '#16A34A' : '#DC2626'}
-              strokeWidth={2.5}
-              strokeLinejoin="round"
-            />
-
-            {summary.equityCurve.map((pt, idx) => (
-              <g key={pt.label + idx}>
-                <circle
-                  cx={chartData.xScale(idx)}
-                  cy={chartData.yScale(pt.equityInr)}
-                  r={4}
-                  fill={pt.equityInr >= 0 ? '#16A34A' : '#DC2626'}
-                  stroke="#FFFFFF"
-                  strokeWidth={1.5}
+      {/* Combined 3-Scanner Equity Curve */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              6-Month Cumulative Equity Curves (₹ INR)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Progression across all 3 scanners over 6 months (selected scanner highlighted)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+            {chartData.series.map((s) => (
+              <button
+                key={s.name}
+                type="button"
+                onClick={() => onSelectScanner(s.name)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${
+                  selectedScanner === s.name
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: s.color }}
                 />
-                <text
-                  x={chartData.xScale(idx)}
-                  y={chartData.height - 6}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fontFamily="JetBrains Mono, monospace"
-                  fill="#64748B"
-                >
-                  {pt.label}
-                </text>
-              </g>
+                <span>
+                  {s.name}: {formatInrSigned(s.finalInr)}
+                </span>
+              </button>
             ))}
+          </div>
+        </div>
+
+        <div className="w-full overflow-x-auto">
+          <svg
+            viewBox={`0 0 ${chartData.width} ${chartData.height}`}
+            className="w-full h-auto min-w-[580px]"
+          >
+            {/* Horizontal reference lines */}
+            {chartData.yTicks.map((tickVal, idx) => {
+              const y = chartData.yScale(tickVal);
+              const isZero = Math.abs(tickVal) < 1;
+              return (
+                <g key={idx}>
+                  <line
+                    x1={chartData.padL}
+                    y1={y}
+                    x2={chartData.width - chartData.padR}
+                    y2={y}
+                    stroke={isZero ? '#94A3B8' : '#E2E8F0'}
+                    strokeDasharray={isZero ? '4 4' : '2 3'}
+                  />
+                  <text
+                    x={chartData.padL - 8}
+                    y={y + 4}
+                    textAnchor="end"
+                    fontSize="10"
+                    fontFamily="JetBrains Mono, monospace"
+                    fill="#64748B"
+                  >
+                    {tickVal >= 0 ? '₹' : '-₹'}
+                    {Math.abs(Math.round(tickVal)).toLocaleString('en-IN')}
+                  </text>
+                </g>
+              );
+            })}
+
+            {chartData.series.map((s) => {
+              const isActive = selectedScanner === s.name;
+              return (
+                <g key={s.name}>
+                  <path
+                    d={s.pathD}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth={isActive ? 3 : 1.75}
+                    strokeOpacity={isActive ? 1 : 0.55}
+                    strokeLinejoin="round"
+                  />
+                  {s.lastPt && (
+                    <circle
+                      cx={s.lastPt.x}
+                      cy={s.lastPt.y}
+                      r={isActive ? 4.5 : 3}
+                      fill={s.color}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                </g>
+              );
+            })}
+
+            <text
+              x={chartData.padL}
+              y={chartData.height - 8}
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+              fill="#64748B"
+            >
+              Start ({multiSummary.fromDate || 'Month 1'})
+            </text>
+            <text
+              x={chartData.width - chartData.padR}
+              y={chartData.height - 8}
+              textAnchor="end"
+              fontSize="10"
+              fontFamily="JetBrains Mono, monospace"
+              fill="#64748B"
+            >
+              End ({multiSummary.toDate || 'Month 6'})
+            </text>
           </svg>
         </div>
       </div>
 
-      {/* Backtest Trade Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="text-sm font-semibold text-slate-900">
-            60-Candle Backtest Trade Ledger
-          </h3>
-          <p className="text-xs text-slate-500">
-            Exact Option Chart entry, 40-pt SL, dynamic TSL exit, 120-pt target, and capital required
-          </p>
+      {/* Selected Scanner Deep-Dive Header + KPIs */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-base font-bold text-slate-900">
+              Detailed Analytics: {selectedScanner}
+            </h3>
+            <span
+              className={`px-2.5 py-0.5 text-[11px] font-mono font-semibold rounded border ${SCANNER_META[selectedScanner].badgeBg}`}
+            >
+              {activeReport.barsTested.toLocaleString('en-IN')} Bars Tested
+            </span>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            {SCANNER_ORDER.map((name) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => onSelectScanner(name)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  selectedScanner === name
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {summary.trades.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-600">
-            No crossovers aligned with dual SuperTrend within this 60-bar window. Switch market regime above to test other conditions.
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <p className="text-xs text-slate-500">Total Trades &amp; Win Rate</p>
+            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+              {activeReport.winRate}%{' '}
+              <span className="text-sm font-semibold text-slate-500">
+                ({activeReport.totalTrades} trades)
+              </span>
+            </p>
+            <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
+              CE {activeReport.ceTrades} ({activeReport.ceWinRate}% W) · PE{' '}
+              {activeReport.peTrades} ({activeReport.peWinRate}% W)
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <p className="text-xs text-slate-500">Net P&amp;L &amp; Option Points</p>
+            <p
+              className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                activeReport.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              {formatInrSigned(activeReport.netInr)}
+            </p>
+            <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
+              {activeReport.netPoints >= 0 ? '+' : ''}
+              {activeReport.netPoints.toFixed(1)} pts · Avg Cap ₹
+              {activeReport.avgCapitalRequired.toLocaleString('en-IN')}
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <p className="text-xs text-slate-500">Max Drawdown (Peak-to-Trough)</p>
+            <p className="text-2xl font-bold font-mono tabular-nums text-red-700 mt-1">
+              -{formatInrPlain(activeReport.maxDrawdownInr)}
+            </p>
+            <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
+              -{activeReport.maxDrawdownPoints.toFixed(1)} option pts · -
+              {activeReport.maxDrawdownPct}% of capital
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <p className="text-xs text-slate-500">Profit Factor &amp; Expectancy</p>
+            <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+              PF {activeReport.profitFactor.toFixed(2)}{' '}
+              <span className="text-sm font-semibold text-blue-700">
+                ({activeReport.avgRr.toFixed(2)}R)
+              </span>
+            </p>
+            <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
+              Best {formatInrSigned(activeReport.bestTradeInr)} · Worst{' '}
+              {formatInrSigned(activeReport.worstTradeInr)}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Month-by-Month Breakdown Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Month-by-Month Performance — {selectedScanner}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Monthly trade frequency, win rate, net points, net P&amp;L (₹), and intra-month max drawdown
+            </p>
+          </div>
+          {activeReport.netInr >= 0 ? (
+            <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <TrendingDown className="w-4 h-4 text-red-600 shrink-0" />
+          )}
+        </div>
+
+        {activeReport.monthlyBreakdown.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No trades triggered for {selectedScanner} in this 6-month window.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-4">#</th>
-                  <th className="py-2.5 px-4">Entry Time</th>
-                  <th className="py-2.5 px-4">Exit Time</th>
-                  <th className="py-2.5 px-4">ATM Strike / Symbol</th>
-                  <th className="py-2.5 px-4 text-right">Capital Req.</th>
-                  <th className="py-2.5 px-4 text-right">Opt Entry</th>
-                  <th className="py-2.5 px-4 text-right">SL / Exit TSL</th>
-                  <th className="py-2.5 px-4 text-right">Target (120p)</th>
-                  <th className="py-2.5 px-4 text-right">Opt Exit</th>
-                  <th className="py-2.5 px-4">Exit Reason</th>
-                  <th className="py-2.5 px-4 text-right">P&amp;L (Pts / ₹)</th>
+                  <th className="py-2.5 px-4">Month</th>
+                  <th className="py-2.5 px-4 text-right">Trades</th>
+                  <th className="py-2.5 px-4 text-right">Wins / Losses</th>
+                  <th className="py-2.5 px-4 text-right">Win Rate</th>
+                  <th className="py-2.5 px-4 text-right">Net Option Pts</th>
+                  <th className="py-2.5 px-4 text-right">Net P&amp;L (₹)</th>
+                  <th className="py-2.5 px-4 text-right">Monthly Max DD</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">
+                {activeReport.monthlyBreakdown.map((m) => (
+                  <tr key={m.month} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-sans font-semibold text-slate-900">
+                      {m.month}
+                    </td>
+                    <td className="py-2.5 px-4 text-right text-slate-700">{m.trades}</td>
+                    <td className="py-2.5 px-4 text-right text-slate-700">
+                      <span className="text-emerald-700">{m.wins}W</span> /{' '}
+                      <span className="text-red-700">{m.losses}L</span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-semibold text-slate-900">
+                      {m.winRate}%
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 text-right font-semibold ${
+                        m.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {m.netPoints >= 0 ? '+' : ''}
+                      {m.netPoints.toFixed(1)}p
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 text-right font-bold ${
+                        m.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {formatInrSigned(m.netInr)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right text-red-700">
+                      -{formatInrPlain(m.maxDrawdownInr)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-slate-200 bg-slate-50 text-xs font-mono tabular-nums font-bold">
+                  <td className="py-2.5 px-4 font-sans text-slate-900">6-Month Total</td>
+                  <td className="py-2.5 px-4 text-right text-slate-900">
+                    {monthTotals.trades}
+                  </td>
+                  <td className="py-2.5 px-4 text-right">
+                    <span className="text-emerald-700">{monthTotals.wins}W</span> /{' '}
+                    <span className="text-red-700">{monthTotals.losses}L</span>
+                  </td>
+                  <td className="py-2.5 px-4 text-right text-slate-900">
+                    {monthTotals.winRate}%
+                  </td>
+                  <td
+                    className={`py-2.5 px-4 text-right ${
+                      monthTotals.netPts >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {monthTotals.netPts >= 0 ? '+' : ''}
+                    {monthTotals.netPts.toFixed(1)}p
+                  </td>
+                  <td
+                    className={`py-2.5 px-4 text-right ${
+                      monthTotals.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatInrSigned(monthTotals.netInr)}
+                  </td>
+                  <td className="py-2.5 px-4 text-right text-red-700">
+                    Peak -₹{activeReport.maxDrawdownInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Selected Scanner Trade Ledger */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              {selectedScanner} — 6-Month Trade Ledger ({filteredTrades.length} trades)
+            </h3>
+            <p className="text-xs text-slate-500">
+              ATM Strike, Capital Required, Option Entry, SL/TSL, Target, Option Exit, and P&amp;L
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
+              {(['ALL', 'WINS', 'LOSSES', 'CE', 'PE'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setTradeFilter(f)}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer transition-colors ${
+                    tradeFilter === f
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            {filteredTrades.length > 50 && (
+              <button
+                type="button"
+                onClick={() => setShowAllTrades((v) => !v)}
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                {showAllTrades ? 'Show Latest 50' : `Show All (${filteredTrades.length})`}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExportBacktestCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {displayedTrades.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-600">
+            No trades match this filter in the 6-month window. Try toggling the Market Regime Gate or filter above.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-3">#</th>
+                  <th className="py-2.5 px-3">Entry Time</th>
+                  <th className="py-2.5 px-3">Exit Time</th>
+                  <th className="py-2.5 px-3">ATM Strike / Spot</th>
+                  <th className="py-2.5 px-3 text-right">Capital Req.</th>
+                  <th className="py-2.5 px-3 text-right">Opt Entry</th>
+                  <th className="py-2.5 px-3 text-right">SL / Exit TSL</th>
+                  <th className="py-2.5 px-3 text-right">Target</th>
+                  <th className="py-2.5 px-3 text-right">Opt Exit</th>
+                  <th className="py-2.5 px-3">Exit Reason</th>
+                  <th className="py-2.5 px-3 text-right">P&amp;L (Pts / ₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
-                {summary.trades.map((t) => (
-                  <tr key={t.tradeNo} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-500">
+                {displayedTrades.map((t) => (
+                  <tr key={`${t.tradeNo}-${t.entryTime}`} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
                       {t.tradeNo}
                     </td>
-                    <td className="py-3 px-4 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
                       {t.entryTime}
                     </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                       {t.exitTime}
                     </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`font-semibold ${
-                          t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
-                        }`}
-                      >
-                        BUY {t.atmStrike} {t.direction}
-                      </span>
-                      <span className="block font-mono text-slate-500 mt-0.5">
-                        {t.fyersSymbol} · Spot {t.entrySpot.toFixed(0)}→{t.exitSpot.toFixed(0)}
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className={`font-semibold ${
+                            t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {t.fyersSymbol}
+                        </span>
+                        <CopyStrikeButton copyText={t.fyersSymbol} />
+                      </div>
+                      <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
+                        Spot {t.entrySpot.toFixed(0)} → {t.exitSpot.toFixed(0)}
                       </span>
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                       ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
                       ₹{t.estPremium.toFixed(1)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
                       ₹{t.optionInitialSl.toFixed(1)} / ₹{t.optionTrailingSlExit.toFixed(1)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
                       ₹{t.optionTargetPrice.toFixed(1)}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
                       ₹{t.optionExitPrice.toFixed(1)}
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
                       {t.exitReason}
                     </td>
                     <td
-                      className={`py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
                         t.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
                       }`}
                     >
                       {t.pnlPoints >= 0 ? '+' : ''}
-                      {t.pnlPoints.toFixed(1)}p (
-                      {t.pnlInr >= 0 ? '+' : '-'}₹
-                      {Math.abs(t.pnlInr).toLocaleString('en-IN', {
-                        maximumFractionDigits: 0,
-                      })}
-                      )
+                      {t.pnlPoints.toFixed(1)}p ({formatInrSigned(t.pnlInr)})
                     </td>
                   </tr>
                 ))}

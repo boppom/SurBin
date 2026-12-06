@@ -335,3 +335,58 @@ export interface SpotRegimeAssessment {
   atrExpanding: boolean;
 }
 
+export type ScannerBacktestName = 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)';
+
+export interface MonthlyBacktestStat {
+  month: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  netPoints: number;
+  netInr: number;
+  maxDrawdownInr: number;
+}
+
+export interface ScannerSixMonthReport {
+  scannerName: ScannerBacktestName;
+  barsTested: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  ceTrades: number;
+  peTrades: number;
+  ceWinRate: number;
+  peWinRate: number;
+  netPoints: number;
+  netInr: number;
+  grossProfitInr: number;
+  grossLossInr: number;
+  profitFactor: number;
+  maxDrawdownPoints: number;
+  maxDrawdownInr: number;
+  maxDrawdownPct: number;
+  avgWinInr: number;
+  avgLossInr: number;
+  expectancyInr: number;
+  avgRr: number;
+  avgCapitalRequired: number;
+  roiPercent: number;
+  bestTradeInr: number;
+  worstTradeInr: number;
+  monthlyBreakdown: MonthlyBacktestStat[];
+  equityCurve: Array<{ label: string; equityInr: number; points: number; drawdownInr: number }>;
+  trades: BacktestTrade[];
+}
+
+export interface MultiScannerBacktestSummary {
+  fromDate: string;
+  toDate: string;
+  totalBars: number;
+  tradingDays: number;
+  applyRegimeGate: boolean;
+  reports: Record<ScannerBacktestName, ScannerSixMonthReport>;
+}
+
+
