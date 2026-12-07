@@ -21,6 +21,8 @@ interface OptionStrikeChartProps {
   slLabel?: string;
   target1Premium?: number;
   target1Label?: string;
+  target2Premium?: number;
+  target2Label?: string;
   targetLabel?: string;
 }
 
@@ -43,6 +45,8 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
   slLabel,
   target1Premium,
   target1Label,
+  target2Premium,
+  target2Label,
   targetLabel,
 }) => {
   const defaultRsi = showRsiOscillator ?? strategyMode === 'rsi_wma';
@@ -88,6 +92,10 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
       min = Math.min(min, target1Premium);
       max = Math.max(max, target1Premium);
     }
+    if (target2Premium !== undefined) {
+      min = Math.min(min, target2Premium);
+      max = Math.max(max, target2Premium);
+    }
     if (trailingSlPremium !== undefined) {
       min = Math.min(min, trailingSlPremium);
       max = Math.max(max, trailingSlPremium);
@@ -121,6 +129,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
     slPremium,
     trailingSlPremium,
     target1Premium,
+    target2Premium,
     entryPremium,
     targetPremium,
     priceBot,
@@ -298,7 +307,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
             );
           })}
 
-          {/* Option 1st Target Level (optional, e.g. +40p) */}
+          {/* Option 1st Target Level (optional, e.g. +40p or T1 1:1) */}
           {target1Premium !== undefined && (
             <g>
               <line
@@ -327,6 +336,39 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
                 fontFamily="JetBrains Mono, monospace"
               >
                 {target1Label ?? 'T1 +40p'} ₹{target1Premium.toFixed(1)}
+              </text>
+            </g>
+          )}
+
+          {/* Option 2nd Target Level (optional, e.g. T2 1:2) */}
+          {target2Premium !== undefined && (
+            <g>
+              <line
+                x1={padLeft}
+                y1={yScale(target2Premium)}
+                x2={width - padRight}
+                y2={yScale(target2Premium)}
+                stroke="#0D9488"
+                strokeWidth={1.3}
+                strokeDasharray="4 4"
+              />
+              <rect
+                x={width - padRight - 148}
+                y={yScale(target2Premium) - 18}
+                width={142}
+                height={16}
+                rx={4}
+                fill="#0F766E"
+              />
+              <text
+                x={width - padRight - 142}
+                y={yScale(target2Premium) - 6.5}
+                fill="#FFFFFF"
+                fontSize="9.5"
+                fontWeight="700"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {target2Label ?? 'T2 1:2'} ₹{target2Premium.toFixed(1)}
               </text>
             </g>
           )}

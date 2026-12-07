@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, RefreshCw } from 'lucide-react';
-import { ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
+import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
   buildTodayTradesForScanner,
   calculateRsiWmaOptionRisk,
@@ -27,6 +27,7 @@ interface RsiWmaScannerViewProps {
   onChangeConfig: (next: StrategyConfig) => void;
   liveChainByWeek: Record<number, Record<number, LiveChainQuote>>;
   liveExpiryByWeek: Record<number, string>;
+  liveOptionCandlesBySymbol?: Record<string, Candle[]>;
   liveFeedActive: boolean;
   syncingLive: boolean;
   onSyncLiveMarket: (weekOffsetOverride?: number) => void;
@@ -56,6 +57,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
   onChangeConfig,
   liveChainByWeek,
   liveExpiryByWeek,
+  liveOptionCandlesBySymbol,
   syncingLive,
   onSyncLiveMarket,
   onLogRsiAlert,
@@ -84,6 +86,14 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
   const nextLiveLtp =
     activeSide === 'CE' ? nextQuote?.ceLtp ?? null : nextQuote?.peLtp ?? null;
   const liveMatchedLtp = config.expiryWeekOffset === 0 ? currLiveLtp : nextLiveLtp;
+  const activeChainQuote = config.expiryWeekOffset === 0 ? currQuote : nextQuote;
+  const activeContractSymbol =
+    activeSide === 'CE'
+      ? activeChainQuote?.ceSymbol ?? null
+      : activeChainQuote?.peSymbol ?? null;
+  const realOptionCandles = activeContractSymbol
+    ? liveOptionCandlesBySymbol?.[activeContractSymbol]
+    : undefined;
 
   const contract = useMemo(
     () =>
@@ -173,16 +183,51 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
     ]
   );
 
+  const todayTrades = useMemo(
+    () =>
+      buildTodayTradesForScanner({
+        scannerName: 'RSI(4)/WMA(21)',
+        bars,
+        cfg: config,
+        liveChain: liveChainByWeek[config.expiryWeekOffset],
+        liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
+      }),
+    [bars, config, liveChainByWeek, liveExpiryByWeek, liveOptionCandlesBySymbol]
+  );
+
+  const latestOpenTrade = useMemo(
+    () => [...todayTrades].reverse().find((t) => t.isOpen) ?? null,
+    [todayTrades]
+  );
+
+  const matchedTriggeredTrade = useMemo(() => {
+    if (scan.status !== 'TRIGGERED') return null;
+    if (latestOpenTrade) return latestOpenTrade;
+    return (
+      [...todayTrades]
+        .reverse()
+        .find((t) => t.entryTime === scan.signalTime && t.direction === activeSide) ??
+      null
+    );
+  }, [scan.status, scan.signalTime, activeSide, latestOpenTrade, todayTrades]);
+
+  const effectiveEntryPremium =
+    matchedTriggeredTrade?.optionEntry ?? contract.estimatedPremium;
+  const liveChainDisplayLtp =
+    liveMatchedLtp && liveMatchedLtp > 0 ? liveMatchedLtp : contract.estimatedPremium;
+
   const rsiRisk = useMemo(
     () =>
       calculateRsiWmaOptionRisk({
-        optionEntry: contract.estimatedPremium,
+        optionEntry: effectiveEntryPremium,
         entrySpot: scan.entrySpot,
         candleSlSpot: scan.spotSl,
         optionType: activeSide,
         optionDelta: config.optionDelta,
+        mode: 'rsi_wma',
       }),
-    [contract.estimatedPremium, scan.entrySpot, scan.spotSl, activeSide, config.optionDelta]
+    [effectiveEntryPremium, scan.entrySpot, scan.spotSl, activeSide, config.optionDelta]
   );
 
   const spotOneToOne = Number(
@@ -191,12 +236,13 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       : scan.entrySpot - rsiRisk.spotRiskPts
     ).toFixed(1)
   );
-  const spotTslAt1R = Number(
+  const spotTwoToOne = Number(
     (activeSide === 'CE'
-      ? scan.entrySpot + rsiRisk.spotRiskPts * 0.5
-      : scan.entrySpot - rsiRisk.spotRiskPts * 0.5
+      ? scan.entrySpot + rsiRisk.spotRiskPts * 2
+      : scan.entrySpot - rsiRisk.spotRiskPts * 2
     ).toFixed(1)
   );
+  const spotTslAt1R = Number(scan.entrySpot.toFixed(1));
   const spotTslAt2R = Number(
     (activeSide === 'CE'
       ? scan.entrySpot + rsiRisk.spotRiskPts * 1.5
@@ -215,7 +261,8 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         config.optionDelta,
         config.impliedVolatility,
         config.rsiPeriod,
-        config.rsiWmaPeriod
+        config.rsiWmaPeriod,
+        realOptionCandles
       ),
     [
       bars,
@@ -227,24 +274,8 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       config.impliedVolatility,
       config.rsiPeriod,
       config.rsiWmaPeriod,
+      realOptionCandles,
     ]
-  );
-
-  const todayTrades = useMemo(
-    () =>
-      buildTodayTradesForScanner({
-        scannerName: 'RSI(4)/WMA(21)',
-        bars,
-        cfg: config,
-        liveChain: liveChainByWeek[config.expiryWeekOffset],
-        liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
-      }),
-    [bars, config, liveChainByWeek, liveExpiryByWeek]
-  );
-
-  const latestOpenTrade = useMemo(
-    () => [...todayTrades].reverse().find((t) => t.isOpen) ?? null,
-    [todayTrades]
   );
 
   const rsiBullishBias = scan.latestBar.rsi4 >= scan.latestBar.rsiWma21;
@@ -408,7 +439,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
             <span>
-              SL ₹{rsiRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+              Live LTP ₹{liveChainDisplayLtp.toFixed(2)} · SL ₹{rsiRisk.optionSlValue.toFixed(2)} · 1:3 Tgt ₹
               {rsiRisk.optionTargetValue.toFixed(2)}
             </span>
           </div>
@@ -418,20 +449,26 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
           <div className="bg-white border border-slate-200 rounded-lg p-3">
             <p className="text-[11px] font-medium text-slate-500">
-              Entry Value &amp; Cap (Lot {config.lotSize})
+              {liveMatchedLtp && liveMatchedLtp > 0
+                ? 'Live Option Chain LTP'
+                : 'Option Entry Value'}{' '}
+              (Lot {config.lotSize})
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
-              ₹{contract.estimatedPremium.toFixed(2)}
+              ₹{liveChainDisplayLtp.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              Spot {scan.entrySpot.toFixed(1)} · Cap ₹
-              {contract.capitalRequired.toLocaleString('en-IN')}
+              {matchedTriggeredTrade
+                ? `Entry ₹${effectiveEntryPremium.toFixed(2)} · Cap ₹${Math.round(
+                    effectiveEntryPremium * contract.quantity
+                  ).toLocaleString('en-IN')}`
+                : `Spot ${scan.entrySpot.toFixed(1)} · Cap ₹${contract.capitalRequired.toLocaleString('en-IN')}`}
             </p>
           </div>
 
           <div className="bg-white border border-red-200 rounded-lg p-3">
             <p className="text-[11px] font-semibold text-red-700">
-              Initial SL (Candle {activeSide === 'CE' ? 'Low' : 'High'})
+              Initial SL (Armed Candle {activeSide === 'CE' ? 'Low' : 'High'})
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
               ₹{rsiRisk.optionSlValue.toFixed(2)}
@@ -447,41 +484,43 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
 
           <div className="bg-white border border-amber-200 rounded-lg p-3">
             <p className="text-[11px] font-semibold text-amber-800">
-              1:1 Cross → TSL (50% of 1:1)
+              Target 1 (1:1) → TSL Entry (BE)
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-amber-700 mt-0.5">
               ₹{rsiRisk.optionTslAt1R.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              At 1:1 (₹{rsiRisk.optionOneToOneValue.toFixed(1)} / {spotOneToOne}) →
-              Spot {spotTslAt1R}
+              At T1 ₹{rsiRisk.optionTarget1Value.toFixed(1)} ({spotOneToOne}) → Spot{' '}
+              {spotTslAt1R}
             </p>
           </div>
 
           <div className="bg-white border border-amber-300 rounded-lg p-3">
             <p className="text-[11px] font-semibold text-amber-900">
-              1:2 Reached → TSL (1:1.5)
+              Target 2 (1:2) → TSL (1.5R)
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-amber-800 mt-0.5">
               ₹{rsiRisk.optionTslAt2R.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              Spot {spotTslAt2R} · Locks +₹
+              At T2 ₹{rsiRisk.optionTarget2Value.toFixed(1)} ({spotTwoToOne}) → Spot{' '}
+              {spotTslAt2R} (+₹
               {Math.round(
                 rsiRisk.optionRiskPts * 1.5 * contract.quantity
               ).toLocaleString('en-IN')}
+              )
             </p>
           </div>
 
           <div className="bg-white border border-emerald-200 rounded-lg p-3 col-span-2 md:col-span-1">
             <p className="text-[11px] font-semibold text-emerald-700">
-              Target (1:2 R:R)
+              Target 3 (1:3) → TSL 2.5R
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-              ₹{rsiRisk.optionTargetValue.toFixed(2)}
+              ₹{rsiRisk.optionTarget3Value.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              Spot {scan.spotTarget.toFixed(1)} (+₹
+              TSL ₹{rsiRisk.optionTslAt3R.toFixed(1)} · Spot {scan.spotTarget.toFixed(1)} (+₹
               {Math.round(rsiRisk.optionRewardPts * contract.quantity).toLocaleString(
                 'en-IN'
               )}
@@ -517,10 +556,10 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               }}
               optionSummary={{
                 strikeLabel: contract.displayName,
-                entryPremium: contract.estimatedPremium,
+                entryPremium: effectiveEntryPremium,
                 slValue: rsiRisk.optionSlValue,
                 targetValue: rsiRisk.optionTargetValue,
-                capitalRequired: contract.capitalRequired,
+                capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
               }}
               rsiPeriod={config.rsiPeriod}
               rsiWmaPeriod={config.rsiWmaPeriod}
@@ -528,15 +567,20 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             <OptionStrikeChart
               bars={optionBars}
               strikeLabel={contract.displayName}
-              fyersSymbol={contract.symbol}
+              fyersSymbol={activeContractSymbol ?? contract.symbol}
               optionType={activeSide}
-              entryPremium={contract.estimatedPremium}
+              entryPremium={effectiveEntryPremium}
               slPremium={rsiRisk.optionSlValue}
               trailingSlPremium={
                 latestOpenTrade ? latestOpenTrade.optionTslValue : rsiRisk.optionSlValue
               }
+              target1Premium={rsiRisk.optionTarget1Value}
+              target1Label="T1 1:1 (TSL→BE)"
+              target2Premium={rsiRisk.optionTarget2Value}
+              target2Label="T2 1:2 (TSL 1.5R)"
               targetPremium={rsiRisk.optionTargetValue}
-              capitalRequired={contract.capitalRequired}
+              targetLabel="TARGET 3 (1:3)"
+              capitalRequired={Math.round(effectiveEntryPremium * contract.quantity)}
               expiryBadge={`${contract.expiryInfo.expiryLabel} · ${contract.expiryInfo.dteLabel}`}
               strategyMode="rsi_wma"
               showRsiOscillator={true}
@@ -550,15 +594,20 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           <OptionStrikeChart
             bars={optionBars}
             strikeLabel={contract.displayName}
-            fyersSymbol={contract.symbol}
+            fyersSymbol={activeContractSymbol ?? contract.symbol}
             optionType={activeSide}
-            entryPremium={contract.estimatedPremium}
+            entryPremium={effectiveEntryPremium}
             slPremium={rsiRisk.optionSlValue}
             trailingSlPremium={
               latestOpenTrade ? latestOpenTrade.optionTslValue : rsiRisk.optionSlValue
             }
+            target1Premium={rsiRisk.optionTarget1Value}
+            target1Label="T1 1:1 (TSL→BE)"
+            target2Premium={rsiRisk.optionTarget2Value}
+            target2Label="T2 1:2 (TSL 1.5R)"
             targetPremium={rsiRisk.optionTargetValue}
-            capitalRequired={contract.capitalRequired}
+            targetLabel="TARGET 3 (1:3)"
+            capitalRequired={Math.round(effectiveEntryPremium * contract.quantity)}
             expiryBadge={`${contract.expiryInfo.expiryLabel} · ${contract.expiryInfo.dteLabel}`}
             strategyMode="rsi_wma"
             showRsiOscillator={true}
@@ -578,10 +627,10 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             }}
             optionSummary={{
               strikeLabel: contract.displayName,
-              entryPremium: contract.estimatedPremium,
+              entryPremium: effectiveEntryPremium,
               slValue: rsiRisk.optionSlValue,
               targetValue: rsiRisk.optionTargetValue,
-              capitalRequired: contract.capitalRequired,
+              capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
             }}
             rsiPeriod={config.rsiPeriod}
             rsiWmaPeriod={config.rsiWmaPeriod}
@@ -599,7 +648,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           signalTime: scan.signalTime,
           triggerLevel: scan.setupTriggerLevel,
           strikeLabel: contract.displayName,
-          optionLtp: contract.estimatedPremium,
+          optionLtp: liveChainDisplayLtp,
           capitalRequired: contract.capitalRequired,
           optionSl: rsiRisk.optionSlValue,
           optionTarget: rsiRisk.optionTargetValue,
@@ -620,7 +669,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               {scan.dayPrefix})
             </h2>
             <p className="text-xs text-slate-500">
-              Pure RSI/WMA cross + High/Low break (No EMA14 filter) · Trail 50% of 1:1 on 1:1 cross · Trail 1:1.5 on 1:2 reach
+              Pure RSI/WMA cross + High/Low break (No EMA14) · 1:3 Target · T1→Entry · T2→1.5R · T3→2.5R TSL
             </p>
           </div>
 
@@ -690,7 +739,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                 RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Rules
               </h2>
               <p className="text-xs text-slate-500">
-                Pure oscillator cross (No EMA14) · Candle L/H SL · 1:1 → TSL 50% · 1:2 → TSL 1:1.5
+                Pure oscillator cross (No EMA14) · Armed L/H SL · 1:3 Target · T1→Entry · T2→1.5R · T3→2.5R
               </p>
             </div>
             <button
@@ -701,16 +750,16 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                   barTime: scan.signalTime,
                   dir: activeSide,
                   reason: scan.reason,
-                  optionEntry: contract.estimatedPremium,
+                  optionEntry: effectiveEntryPremium,
                   optionSlValue: rsiRisk.optionSlValue,
                   optionTargetValue: rsiRisk.optionTargetValue,
                   spotSl: scan.spotSl,
                   spotTarget: scan.spotTarget,
-                  symbol: contract.symbol,
+                  symbol: activeContractSymbol ?? contract.symbol,
                   displayName: contract.displayName,
                   strike: contract.strike,
                   quantity: contract.quantity,
-                  capitalRequired: contract.capitalRequired,
+                  capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
                 })
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"

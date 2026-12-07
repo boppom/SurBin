@@ -179,6 +179,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         candleSlSpot: scan.spotSl,
         optionType: activeSide,
         optionDelta: config.optionDelta,
+        mode: 'btst',
       }),
     [contract.estimatedPremium, scan.entrySpot, scan.spotSl, activeSide, config.optionDelta]
   );

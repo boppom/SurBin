@@ -443,7 +443,8 @@ export function computeOptionBars(
   delta = 0.55,
   impliedVolPct = 14,
   rsiPeriod = 4,
-  rsiWmaPeriod = 21
+  rsiWmaPeriod = 21,
+  realOptionCandles?: Candle[]
 ): OptionBar[] {
   const rawCloses = bars.map((b) =>
     estimateOptionPremium(b.close, strike, optionType, dteDays, impliedVolPct)
@@ -458,16 +459,42 @@ export function computeOptionBars(
     return rawApprox;
   };
 
-  const closes = bars.map((b, i) => mapSpotToOpt(b.close, rawCloses[i]));
-  const ema9 = calcEma(closes, 9);
-  const ema14 = calcEma(closes, 14);
-  const optRsiArr = calcRsi(closes, rsiPeriod);
-  const optRsiWmaArr = calcWma(optRsiArr, rsiWmaPeriod);
+  const realByTime = new Map<string, Candle>();
+  const realByBucket = new Map<number, Candle>();
+  if (realOptionCandles && realOptionCandles.length > 0) {
+    for (const rc of realOptionCandles) {
+      realByTime.set(rc.time, rc);
+      if (typeof rc.ts === 'number' && Number.isFinite(rc.ts)) {
+        realByBucket.set(Math.floor(rc.ts / 900) * 900, rc);
+      }
+    }
+  }
 
-  const ohlcBars = bars.map((b, i) => {
+  const rawOhlc = bars.map((b, i) => {
+    const bucket =
+      typeof b.ts === 'number' && Number.isFinite(b.ts)
+        ? Math.floor(b.ts / 900) * 900
+        : null;
+    const rc =
+      realByTime.get(b.time) ??
+      (bucket !== null ? realByBucket.get(bucket) : undefined);
+
+    if (rc) {
+      let open = Number(rc.open.toFixed(2));
+      let high = Number(rc.high.toFixed(2));
+      let low = Number(rc.low.toFixed(2));
+      let close = Number(rc.close.toFixed(2));
+      if (i === bars.length - 1 && calibratedLtp && calibratedLtp > 0) {
+        close = Number(calibratedLtp.toFixed(2));
+        high = Number(Math.max(high, close).toFixed(2));
+        low = Number(Math.min(low, close).toFixed(2));
+      }
+      return { b, open, high, low, close };
+    }
+
     const rawOpen = estimateOptionPremium(b.open, strike, optionType, dteDays, impliedVolPct);
     const open = mapSpotToOpt(b.open, rawOpen);
-    const close = closes[i];
+    const close = mapSpotToOpt(b.close, rawCloses[i]);
     const pHigh = mapSpotToOpt(
       optionType === 'CE' ? b.high : b.low,
       estimateOptionPremium(
@@ -494,12 +521,26 @@ export function computeOptionBars(
       high: Number(Math.max(open, close, pHigh, pLow).toFixed(2)),
       low: Number(Math.min(open, close, pHigh, pLow).toFixed(2)),
       close,
-      ema9: Number(ema9[i].toFixed(2)),
-      ema14: Number(ema14[i].toFixed(2)),
-      rsi4: Number((optRsiArr[i] ?? 50).toFixed(2)),
-      rsiWma21: Number((optRsiWmaArr[i] ?? 50).toFixed(2)),
     };
   });
+
+  const closes = rawOhlc.map((x) => x.close);
+  const ema9 = calcEma(closes, 9);
+  const ema14 = calcEma(closes, 14);
+  const optRsiArr = calcRsi(closes, rsiPeriod);
+  const optRsiWmaArr = calcWma(optRsiArr, rsiWmaPeriod);
+
+  const ohlcBars = rawOhlc.map((item, i) => ({
+    b: item.b,
+    open: item.open,
+    high: item.high,
+    low: item.low,
+    close: item.close,
+    ema9: Number(ema9[i].toFixed(2)),
+    ema14: Number(ema14[i].toFixed(2)),
+    rsi4: Number((optRsiArr[i] ?? 50).toFixed(2)),
+    rsiWma21: Number((optRsiWmaArr[i] ?? 50).toFixed(2)),
+  }));
 
   let pendingOptBull: { high: number; low: number } | null = null;
 
@@ -1411,8 +1452,8 @@ export function scanRsiWmaScanner(
   );
   const spotTarget = Number(
     (direction === 'CE'
-      ? entrySpot + spotRisk * 2
-      : entrySpot - spotRisk * 2
+      ? entrySpot + spotRisk * 3
+      : entrySpot - spotRisk * 3
     ).toFixed(2)
   );
 
@@ -1442,17 +1483,29 @@ export function calculateRsiWmaOptionRisk(params: {
   candleSlSpot: number;
   optionType: 'CE' | 'PE';
   optionDelta: number;
+  mode?: 'rsi_wma' | 'btst';
 }): {
   spotRiskPts: number;
   optionRiskPts: number;
   optionSlValue: number;
   optionOneToOneValue: number;
+  optionTarget1Value: number;
+  optionTarget2Value: number;
+  optionTarget3Value: number;
   optionTslAt1R: number;
   optionTslAt2R: number;
+  optionTslAt3R: number;
   optionRewardPts: number;
   optionTargetValue: number;
 } {
-  const { optionEntry, entrySpot, candleSlSpot, optionType, optionDelta } = params;
+  const {
+    optionEntry,
+    entrySpot,
+    candleSlSpot,
+    optionType,
+    optionDelta,
+    mode = 'rsi_wma',
+  } = params;
   const spotRiskPts = Number(
     Math.max(
       5,
@@ -1466,18 +1519,32 @@ export function calculateRsiWmaOptionRisk(params: {
     Math.min(Math.max(1, optionEntry - 1), rawOptRisk).toFixed(2)
   );
   const optionSlValue = Number(Math.max(1, optionEntry - optionRiskPts).toFixed(2));
-  const optionOneToOneValue = Number((optionEntry + optionRiskPts).toFixed(2));
-  const optionTslAt1R = Number((optionEntry + optionRiskPts * 0.5).toFixed(2));
+  const optionTarget1Value = Number((optionEntry + optionRiskPts).toFixed(2));
+  const optionTarget2Value = Number((optionEntry + optionRiskPts * 2).toFixed(2));
+  const optionTarget3Value = Number((optionEntry + optionRiskPts * 3).toFixed(2));
+  const optionOneToOneValue = optionTarget1Value;
+  const optionTslAt1R =
+    mode === 'btst'
+      ? Number((optionEntry + optionRiskPts * 0.5).toFixed(2))
+      : Number(optionEntry.toFixed(2));
   const optionTslAt2R = Number((optionEntry + optionRiskPts * 1.5).toFixed(2));
-  const optionRewardPts = Number((optionRiskPts * 2).toFixed(2));
+  const optionTslAt3R = Number((optionEntry + optionRiskPts * 2.5).toFixed(2));
+  const optionRewardPts =
+    mode === 'btst'
+      ? Number((optionRiskPts * 2).toFixed(2))
+      : Number((optionRiskPts * 3).toFixed(2));
   const optionTargetValue = Number((optionEntry + optionRewardPts).toFixed(2));
   return {
     spotRiskPts,
     optionRiskPts,
     optionSlValue,
     optionOneToOneValue,
+    optionTarget1Value,
+    optionTarget2Value,
+    optionTarget3Value,
     optionTslAt1R,
     optionTslAt2R,
+    optionTslAt3R,
     optionRewardPts,
     optionTargetValue,
   };
@@ -1505,10 +1572,10 @@ export function getRsiWmaChecklist(
           : 'Awaiting crossover candle',
     },
     {
-      label: 'SL = Candle L/H · Trail 50% of 1:1 at 1:1 · Trail 1:1.5 at 1:2',
+      label: 'SL = Armed L/H · 1:3 Target · T1→Entry · T2→1.5R · T3→2.5R TSL',
       bullish: scan.direction === 'CE',
       bearish: scan.direction === 'PE',
-      valueText: `SL ${scan.spotSl.toFixed(1)} (-${scan.spotRisk.toFixed(1)}p) · 1:2 Tgt ${scan.spotTarget.toFixed(1)} (+${(scan.spotRisk * 2).toFixed(1)}p)`,
+      valueText: `SL ${scan.spotSl.toFixed(1)} (-${scan.spotRisk.toFixed(1)}p) · 1:3 Tgt ${scan.spotTarget.toFixed(1)} (+${(scan.spotRisk * 3).toFixed(1)}p)`,
     },
   ];
 }
@@ -2226,10 +2293,26 @@ export function buildTodayTradesForScanner(params: {
   scannerName: 'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
   bars: ComputedBar[];
   cfg: StrategyConfig;
-  liveChain?: Record<number, { ceLtp: number | null; peLtp: number | null }>;
+  liveChain?: Record<
+    number,
+    {
+      ceLtp: number | null;
+      peLtp: number | null;
+      ceSymbol?: string | null;
+      peSymbol?: string | null;
+    }
+  >;
   liveExpiryIso?: string | null;
+  realOptionCandlesBySymbol?: Record<string, Candle[]>;
 }): TodayTradeEntry[] {
-  const { scannerName, bars, cfg, liveChain, liveExpiryIso } = params;
+  const {
+    scannerName,
+    bars,
+    cfg,
+    liveChain,
+    liveExpiryIso,
+    realOptionCandlesBySymbol,
+  } = params;
   if (bars.length === 0) return [];
 
   const latestBar = bars[bars.length - 1];
@@ -2250,6 +2333,46 @@ export function buildTodayTradesForScanner(params: {
       return Number(Math.max(1, liveLtp + diff * cfg.optionDelta).toFixed(2));
     }
     return estimateOptionPremium(spotVal, strike, direction, dteDays, cfg.impliedVolatility);
+  };
+
+  const getRealOptCandle = (
+    bar: ComputedBar,
+    strike: number,
+    direction: 'CE' | 'PE'
+  ): Candle | null => {
+    if (!realOptionCandlesBySymbol) return null;
+    const q = liveChain?.[strike];
+    const sym = direction === 'CE' ? q?.ceSymbol : q?.peSymbol;
+    if (!sym) return null;
+    const rows = realOptionCandlesBySymbol[sym];
+    if (!rows || rows.length === 0) return null;
+    const bucket =
+      typeof bar.ts === 'number' && Number.isFinite(bar.ts)
+        ? Math.floor(bar.ts / 900) * 900
+        : null;
+    let found =
+      rows.find((c) => c.time === bar.time) ??
+      (bucket !== null
+        ? rows.find(
+            (c) =>
+              typeof c.ts === 'number' &&
+              Number.isFinite(c.ts) &&
+              Math.floor(c.ts / 900) * 900 === bucket
+          )
+        : undefined);
+    if (!found) return null;
+    if (bar === latestBar) {
+      const liveLtp = direction === 'CE' ? q?.ceLtp ?? null : q?.peLtp ?? null;
+      if (liveLtp && liveLtp > 0) {
+        return {
+          ...found,
+          close: Number(liveLtp.toFixed(2)),
+          high: Number(Math.max(found.high, liveLtp).toFixed(2)),
+          low: Number(Math.min(found.low, liveLtp).toFixed(2)),
+        };
+      }
+    }
+    return found;
   };
 
   interface ActiveTrade {
@@ -2356,9 +2479,16 @@ export function buildTodayTradesForScanner(params: {
 
       for (const pos of openTrades) {
         const isCe = pos.direction === 'CE';
-        const optHigh = mapOptPrice(isCe ? b.high : b.low, pos.strike, pos.direction, dte);
-        const optLow = mapOptPrice(isCe ? b.low : b.high, pos.strike, pos.direction, dte);
-        const optClose = mapOptPrice(b.close, pos.strike, pos.direction, dte);
+        const rc = getRealOptCandle(b, pos.strike, pos.direction);
+        const optHigh = rc
+          ? rc.high
+          : mapOptPrice(isCe ? b.high : b.low, pos.strike, pos.direction, dte);
+        const optLow = rc
+          ? rc.low
+          : mapOptPrice(isCe ? b.low : b.high, pos.strike, pos.direction, dte);
+        const optClose = rc
+          ? rc.close
+          : mapOptPrice(b.close, pos.strike, pos.direction, dte);
 
         if (scannerName === 'EMA+ST') {
           const riskEval = evaluateOptionRiskTs({
@@ -2383,9 +2513,57 @@ export function buildTodayTradesForScanner(params: {
           } else {
             stillOpen.push(pos);
           }
-        } else if (scannerName === 'RSI(4)/WMA(21)' || scannerName === 'BTST (3:15 PM)') {
-          // Rule: Target 1:2; whenever 1:1 is crossed trail SL to 50% of 1:1 (+0.5R);
-          // when 1:2 is reached trail SL to 1:1.5 (+1.5R) and keep riding until TSL hit.
+        } else if (scannerName === 'RSI(4)/WMA(21)') {
+          // Rule: Target 1:3 of Armed candle risk;
+          // Target 1 (1:1) reached -> Move TSL to Entry (0R);
+          // Target 2 (1:2) reached -> Move TSL to 1.5R;
+          // Target 3 (1:3) reached -> Move TSL to 2.5R and keep riding until TSL hit.
+          const prevTsl = pos.optionTslValue;
+          if (optLow <= prevTsl) {
+            const exitLabel =
+              Math.abs(prevTsl - pos.optionSlValue) < 0.05
+                ? 'SL HIT'
+                : prevTsl >= pos.optionEntry + pos.optRiskPts * 2.45
+                  ? 'TSL 2.5R HIT'
+                  : prevTsl >= pos.optionEntry + pos.optRiskPts * 1.45
+                    ? 'TSL 1.5R HIT'
+                    : 'TSL ENTRY (BE) HIT';
+            finalizeTrade(pos, b.time, b.close, prevTsl, exitLabel, false);
+            continue;
+          }
+
+          pos.highSinceEntry = Number(Math.max(pos.highSinceEntry, optHigh).toFixed(2));
+          const maxGain = pos.highSinceEntry - pos.optionEntry;
+
+          if (maxGain >= pos.optRiskPts * 3) {
+            const tsl25 = Number((pos.optionEntry + pos.optRiskPts * 2.5).toFixed(2));
+            if (tsl25 > pos.optionTslValue) pos.optionTslValue = tsl25;
+          } else if (maxGain >= pos.optRiskPts * 2) {
+            const tsl15 = Number((pos.optionEntry + pos.optRiskPts * 1.5).toFixed(2));
+            if (tsl15 > pos.optionTslValue) pos.optionTslValue = tsl15;
+          } else if (maxGain >= pos.optRiskPts) {
+            const tslBe = Number(pos.optionEntry.toFixed(2));
+            if (tslBe > pos.optionTslValue) pos.optionTslValue = tslBe;
+          }
+
+          const tslJustRaised = pos.optionTslValue > prevTsl + 0.01;
+          const spotSlBreached =
+            (isCe && b.low < pos.spotSl) || (!isCe && b.high > pos.spotSl);
+
+          if (tslJustRaised && optClose <= pos.optionTslValue) {
+            const exitLabel =
+              pos.optionTslValue >= pos.optionEntry + pos.optRiskPts * 2.45
+                ? 'TSL 2.5R HIT'
+                : pos.optionTslValue >= pos.optionEntry + pos.optRiskPts * 1.45
+                  ? 'TSL 1.5R HIT'
+                  : 'TSL ENTRY (BE) HIT';
+            finalizeTrade(pos, b.time, b.close, pos.optionTslValue, exitLabel, false);
+          } else if (spotSlBreached && pos.optionTslValue < pos.optionEntry - 0.01) {
+            finalizeTrade(pos, b.time, b.close, optClose, 'CANDLE SL HIT', false);
+          } else {
+            stillOpen.push(pos);
+          }
+        } else if (scannerName === 'BTST (3:15 PM)') {
           const prevTsl = pos.optionTslValue;
           if (optLow <= prevTsl) {
             const exitLabel =
@@ -2555,7 +2733,23 @@ export function buildTodayTradesForScanner(params: {
         direction === 'CE'
           ? atm + effectiveOffset * cfg.strikeStep
           : atm - effectiveOffset * cfg.strikeStep;
-      const optEntry = mapOptPrice(entrySpot, strike, direction, expInfo.dteDays);
+
+      const realEntryCandle = getRealOptCandle(b, strike, direction);
+      let optEntry = mapOptPrice(entrySpot, strike, direction, expInfo.dteDays);
+      if (realEntryCandle) {
+        if (scannerName === 'EMA+ST' || scannerName === 'BTST (3:15 PM)') {
+          optEntry = Number(realEntryCandle.close.toFixed(2));
+        } else {
+          const isCe = direction === 'CE';
+          const barRange = Math.max(0.01, b.high - b.low);
+          const rawFrac = isCe ? (entrySpot - b.low) / barRange : (b.high - entrySpot) / barRange;
+          const frac = Math.min(1, Math.max(0, rawFrac));
+          optEntry = Number(
+            (realEntryCandle.low + frac * (realEntryCandle.high - realEntryCandle.low)).toFixed(2)
+          );
+        }
+      }
+
       const contract = formatFyersOptionSymbol(
         entrySpot,
         direction,
@@ -2598,14 +2792,16 @@ export function buildTodayTradesForScanner(params: {
                 candleSlSpot: spotSl,
                 optionType: direction,
                 optionDelta: cfg.optionDelta,
+                mode: scannerName === 'BTST (3:15 PM)' ? 'btst' : 'rsi_wma',
               });
         optSlVal = rsk.optionSlValue;
         optTgtVal = rsk.optionTargetValue;
         optRiskPts = rsk.optionRiskPts;
+        const rrMult = scannerName === 'RSI(4)/WMA(21)' ? 3 : 2;
         spotTarget = Number(
           (direction === 'CE'
-            ? entrySpot + rsk.spotRiskPts * 2
-            : entrySpot - rsk.spotRiskPts * 2
+            ? entrySpot + rsk.spotRiskPts * rrMult
+            : entrySpot - rsk.spotRiskPts * rrMult
           ).toFixed(2)
         );
       }
@@ -2639,7 +2835,16 @@ export function buildTodayTradesForScanner(params: {
 
   for (const pos of openTrades) {
     const expInfo = getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveExpiryIso);
-    const liveOpt = mapOptPrice(latestBar.close, pos.strike, pos.direction, expInfo.dteDays);
+    const q = liveChain?.[pos.strike];
+    const chainLiveLtp =
+      pos.direction === 'CE' ? q?.ceLtp ?? null : q?.peLtp ?? null;
+    const latestRealCandle = getRealOptCandle(latestBar, pos.strike, pos.direction);
+    const liveOpt =
+      chainLiveLtp && chainLiveLtp > 0
+        ? Number(chainLiveLtp.toFixed(2))
+        : latestRealCandle
+          ? latestRealCandle.close
+          : mapOptPrice(latestBar.close, pos.strike, pos.direction, expInfo.dteDays);
     finalizeTrade(pos, 'Open (Live)', latestBar.close, liveOpt, 'OPEN (LIVE)', true);
   }
 
@@ -3466,8 +3671,52 @@ function runSingleScannerSixMonth(
             exitPrice = riskEval.exitPrice ?? optClose;
             exitReason = riskEval.exitReason;
           }
+        } else if (scannerName === 'RSI(4)/WMA(21)') {
+          // RSI(4)/WMA(21) 1:3 Target + Dynamic TSL:
+          // Target 1 (1:1) reached -> TSL moves to Entry (0R)
+          // Target 2 (1:2) reached -> TSL moves to 1.5R
+          // Target 3 (1:3) reached -> TSL moves to 2.5R (keep riding until TSL hit)
+          const target1Val = Number((pos.optionEntry + pos.optRiskPts).toFixed(2));
+          const target2Val = Number((pos.optionEntry + pos.optRiskPts * 2).toFixed(2));
+          const target3Val = Number((pos.optionEntry + pos.optRiskPts * 3).toFixed(2));
+          const tslBe = Number(pos.optionEntry.toFixed(2));
+          const tsl15R = Number((pos.optionEntry + pos.optRiskPts * 1.5).toFixed(2));
+          const tsl25R = Number((pos.optionEntry + pos.optRiskPts * 2.5).toFixed(2));
+
+          const prevTsl = pos.optionTsl;
+          if (optLow <= prevTsl) {
+            exitTriggered = true;
+            exitPrice = prevTsl;
+            exitReason =
+              prevTsl >= pos.optionEntry + pos.optRiskPts * 2.45
+                ? 'TSL_2.5R_HIT'
+                : prevTsl >= pos.optionEntry + pos.optRiskPts * 1.45
+                  ? 'TSL_1.5R_HIT'
+                  : prevTsl > pos.optionInitialSl + 0.05
+                    ? 'TSL_ENTRY_BE'
+                    : 'SL_HIT';
+          } else {
+            if (optHigh >= target3Val) {
+              pos.optionTsl = Math.max(pos.optionTsl, tsl25R);
+            } else if (optHigh >= target2Val) {
+              pos.optionTsl = Math.max(pos.optionTsl, tsl15R);
+            } else if (optHigh >= target1Val) {
+              pos.optionTsl = Math.max(pos.optionTsl, tslBe);
+            }
+
+            if (pos.optionTsl > prevTsl + 0.01 && optClose <= pos.optionTsl) {
+              exitTriggered = true;
+              exitPrice = pos.optionTsl;
+              exitReason =
+                pos.optionTsl >= pos.optionEntry + pos.optRiskPts * 2.45
+                  ? 'TSL_2.5R_HIT'
+                  : pos.optionTsl >= pos.optionEntry + pos.optRiskPts * 1.45
+                    ? 'TSL_1.5R_HIT'
+                    : 'TSL_ENTRY_BE';
+            }
+          }
         } else {
-          // Keltner & RSI/WMA dynamic TSL rules:
+          // Keltner dynamic TSL rules:
           // Hit 1:1 -> TSL moves to 50% of 1:1 (+0.5R)
           // Hit 1:2 -> TSL moves to 1:1.5 (+1.5R) or target exit at 1:2 (+2.0R)
           const oneToOneVal = Number((pos.optionEntry + pos.optRiskPts).toFixed(2));
@@ -3660,6 +3909,7 @@ function runSingleScannerSixMonth(
               candleSlSpot: spotSl,
               optionType: direction,
               optionDelta: cfg.optionDelta,
+              mode: isBtstScanner ? 'btst' : 'rsi_wma',
             });
       optSl = rsk.optionSlValue;
       optTgt = rsk.optionTargetValue;

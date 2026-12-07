@@ -199,10 +199,52 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
   return out;
 }
 
+async function fetchGrowwOptionOhlc(
+  contractId: string
+): Promise<CandlePoint[]> {
+  try {
+    const cleanId = contractId.replace(/^NSE:/, '');
+    if (!cleanId) return [];
+    const chartUrl = `https://groww.in/v1/api/stocks_fo_data/v1/charting_service/chart/exchange/NSE/segment/FNO/${encodeURIComponent(
+      cleanId
+    )}/weekly?intervalInMinutes=15&minimal=false`;
+    const rc = await fetch(chartUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!rc.ok) return [];
+    const cj = (await rc.json()) as { candles?: Array<number[]> };
+    const out: CandlePoint[] = [];
+    for (const row of cj.candles ?? []) {
+      if (!Array.isArray(row) || row.length < 5) continue;
+      const ts = Number(row[0]);
+      const o = Number(row[1]);
+      const h = Number(row[2]);
+      const l = Number(row[3]);
+      const c = Number(row[4]);
+      const v = Number(row[5] ?? 0);
+      if (!Number.isFinite(ts) || !Number.isFinite(c)) continue;
+      out.push({
+        time: formatIstLabel(ts),
+        open: Number((Number.isFinite(o) ? o : c).toFixed(2)),
+        high: Number((Number.isFinite(h) ? h : c).toFixed(2)),
+        low: Number((Number.isFinite(l) ? l : c).toFixed(2)),
+        close: Number(c.toFixed(2)),
+        volume: Number.isFinite(v) ? Math.round(v) : 0,
+        ts,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 async function fetchLiveOptionChain(
   strike: number,
   optionType: 'CE' | 'PE',
-  expiryIndex = 0
+  expiryIndex = 0,
+  extraContracts: string[] = []
 ): Promise<{
   ltp: number | null;
   source: string;
@@ -210,7 +252,8 @@ async function fetchLiveOptionChain(
   expiryDates: string[];
   contractSymbol: string | null;
   optionChain: Record<number, OptionChainStrikeQuote>;
-  optionCandles: Array<{ time: string; close: number }>;
+  optionCandles: CandlePoint[];
+  optionCandlesBySymbol: Record<string, CandlePoint[]>;
 }> {
   try {
     const baseUrl =
@@ -246,25 +289,35 @@ async function fetchLiveOptionChain(
 
       const chains = payload.optionChain?.optionChains ?? [];
       const optionChain: Record<number, OptionChainStrikeQuote> = {};
+      const symbolLtpMap = new Map<string, number>();
+
       for (const row of chains) {
         const rawStrike = row.strikePrice ?? 0;
         const cleanStrike = rawStrike > 100000 ? Math.round(rawStrike / 100) : rawStrike;
-        if (Math.abs(cleanStrike - strike) <= 750) {
+        if (Math.abs(cleanStrike - strike) <= 1200) {
+          const ceLtp =
+            typeof row.callOption?.ltp === 'number'
+              ? Number(row.callOption.ltp.toFixed(2))
+              : null;
+          const peLtp =
+            typeof row.putOption?.ltp === 'number'
+              ? Number(row.putOption.ltp.toFixed(2))
+              : null;
+          const ceSymbol = row.callOption?.growwContractId
+            ? `NSE:${row.callOption.growwContractId}`
+            : null;
+          const peSymbol = row.putOption?.growwContractId
+            ? `NSE:${row.putOption.growwContractId}`
+            : null;
+
+          if (ceSymbol && ceLtp !== null && ceLtp > 0) symbolLtpMap.set(ceSymbol, ceLtp);
+          if (peSymbol && peLtp !== null && peLtp > 0) symbolLtpMap.set(peSymbol, peLtp);
+
           optionChain[cleanStrike] = {
-            ceLtp:
-              typeof row.callOption?.ltp === 'number'
-                ? Number(row.callOption.ltp.toFixed(2))
-                : null,
-            peLtp:
-              typeof row.putOption?.ltp === 'number'
-                ? Number(row.putOption.ltp.toFixed(2))
-                : null,
-            ceSymbol: row.callOption?.growwContractId
-              ? `NSE:${row.callOption.growwContractId}`
-              : null,
-            peSymbol: row.putOption?.growwContractId
-              ? `NSE:${row.putOption.growwContractId}`
-              : null,
+            ceLtp,
+            peLtp,
+            ceSymbol,
+            peSymbol,
           };
         }
       }
@@ -274,28 +327,46 @@ async function fetchLiveOptionChain(
       const contractSymbol =
         optionType === 'CE' ? matched?.ceSymbol ?? null : matched?.peSymbol ?? null;
 
-      let optionCandles: Array<{ time: string; close: number }> = [];
-      if (contractSymbol) {
-        const contractId = contractSymbol.replace(/^NSE:/, '');
-        try {
-          const chartUrl = `https://groww.in/v1/api/stocks_fo_data/v1/charting_service/chart/exchange/NSE/segment/FNO/${encodeURIComponent(
-            contractId
-          )}/daily?intervalInMinutes=15&minimal=true`;
-          const rc = await fetch(chartUrl, {
-            headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-            signal: AbortSignal.timeout(4000),
-          });
-          if (rc.ok) {
-            const cj = (await rc.json()) as { candles?: Array<[number, number]> };
-            optionCandles = (cj.candles ?? []).map(([ts, price]) => ({
-              time: formatIstLabel(ts),
-              close: Number(Number(price).toFixed(2)),
-            }));
+      const requestedIds = Array.from(
+        new Set(
+          [
+            ...(contractSymbol ? [contractSymbol] : []),
+            ...extraContracts
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .map((s) => (s.startsWith('NSE:') ? s : `NSE:${s}`)),
+          ].slice(0, 6)
+        )
+      );
+
+      const candleResults = await Promise.all(
+        requestedIds.map(async (sym) => ({
+          sym,
+          rows: await fetchGrowwOptionOhlc(sym),
+        }))
+      );
+
+      const optionCandlesBySymbol: Record<string, CandlePoint[]> = {};
+      for (const item of candleResults) {
+        if (item.rows.length > 0) {
+          const liveLtp = symbolLtpMap.get(item.sym);
+          if (liveLtp && liveLtp > 0) {
+            const lastIdx = item.rows.length - 1;
+            const last = item.rows[lastIdx];
+            item.rows[lastIdx] = {
+              ...last,
+              close: liveLtp,
+              high: Number(Math.max(last.high, liveLtp).toFixed(2)),
+              low: Number(Math.min(last.low, liveLtp).toFixed(2)),
+            };
           }
-        } catch {
-          // Optional option chart feed fallback
+          optionCandlesBySymbol[item.sym] = item.rows;
         }
       }
+
+      const optionCandles = contractSymbol
+        ? optionCandlesBySymbol[contractSymbol] ?? []
+        : [];
 
       return {
         ltp,
@@ -305,6 +376,7 @@ async function fetchLiveOptionChain(
         contractSymbol,
         optionChain,
         optionCandles,
+        optionCandlesBySymbol,
       };
     }
   } catch {
@@ -349,6 +421,7 @@ async function fetchLiveOptionChain(
         contractSymbol: null,
         optionChain: {},
         optionCandles: [],
+        optionCandlesBySymbol: {},
       };
     }
     const ocJson = (await ocResp.json()) as {
@@ -364,6 +437,27 @@ async function fetchLiveOptionChain(
     };
     const expiryDates = ocJson.records?.expiryDates ?? [];
     const targetExpiry = expiryDates[expiryIndex] ?? expiryDates[0] ?? null;
+    const optionChain: Record<number, OptionChainStrikeQuote> = {};
+    for (const r of ocJson.records?.data ?? []) {
+      if (
+        typeof r.strikePrice === 'number' &&
+        Math.abs(r.strikePrice - strike) <= 1200 &&
+        (!targetExpiry || r.expiryDate === targetExpiry)
+      ) {
+        optionChain[r.strikePrice] = {
+          ceLtp:
+            typeof r.CE?.lastPrice === 'number' && r.CE.lastPrice > 0
+              ? Number(r.CE.lastPrice.toFixed(2))
+              : null,
+          peLtp:
+            typeof r.PE?.lastPrice === 'number' && r.PE.lastPrice > 0
+              ? Number(r.PE.lastPrice.toFixed(2))
+              : null,
+          ceSymbol: null,
+          peSymbol: null,
+        };
+      }
+    }
     const row = ocJson.records?.data?.find(
       (r) => r.strikePrice === strike && (!targetExpiry || r.expiryDate === targetExpiry)
     );
@@ -374,8 +468,9 @@ async function fetchLiveOptionChain(
       weeklyExpiry: targetExpiry,
       expiryDates: expiryDates.slice(0, 4),
       contractSymbol: null,
-      optionChain: {},
+      optionChain,
       optionCandles: [],
+      optionCandlesBySymbol: {},
     };
   } catch {
     return {
@@ -386,6 +481,7 @@ async function fetchLiveOptionChain(
       contractSymbol: null,
       optionChain: {},
       optionCandles: [],
+      optionCandlesBySymbol: {},
     };
   }
 }
@@ -411,12 +507,22 @@ export default async function handler(
   const expiryIndex = Number.isFinite(rawExpiry)
     ? Math.max(0, Math.min(3, Math.floor(rawExpiry)))
     : 0;
+  const rawContracts = getQueryParam(req.query, 'contracts') ?? '';
+  const extraContracts = rawContracts
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   try {
     const candles = await fetchYahooNifty15m();
     const latestSpot = candles[candles.length - 1]?.close ?? 0;
     const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
-    const oc = await fetchLiveOptionChain(atmStrike, requestedType, expiryIndex);
+    const oc = await fetchLiveOptionChain(
+      atmStrike,
+      requestedType,
+      expiryIndex,
+      extraContracts
+    );
 
     const lastUpdatedIst = `${new Intl.DateTimeFormat('en-IN', {
       timeZone: 'Asia/Kolkata',
@@ -437,6 +543,7 @@ export default async function handler(
       contractSymbol: oc.contractSymbol,
       optionChain: oc.optionChain,
       optionCandles: oc.optionCandles,
+      optionCandlesBySymbol: oc.optionCandlesBySymbol,
       lastUpdatedIst,
       candles,
     });

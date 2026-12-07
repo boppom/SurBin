@@ -175,6 +175,9 @@ export default function App() {
     Record<number, Record<number, LiveChainQuote>>
   >({});
   const [liveExpiryByWeek, setLiveExpiryByWeek] = useState<Record<number, string>>({});
+  const [liveOptionCandlesBySymbol, setLiveOptionCandlesBySymbol] = useState<
+    Record<string, Candle[]>
+  >({});
   const [liveFeedActive, setLiveFeedActive] = useState(false);
   const [syncingLive, setSyncingLive] = useState(false);
   const [lastSyncedIst, setLastSyncedIst] = useState<string | null>(null);
@@ -571,6 +574,7 @@ export default function App() {
         candleSlSpot: rsiScan.spotSl,
         optionType: rsiScan.direction,
         optionDelta: config.optionDelta,
+        mode: 'rsi_wma',
       }),
     [
       rsiContract.estimatedPremium,
@@ -625,6 +629,7 @@ export default function App() {
         candleSlSpot: btstScan.spotSl,
         optionType: btstScan.direction,
         optionDelta: config.optionDelta,
+        mode: 'btst',
       }),
     [
       btstContract.estimatedPremium,
@@ -748,9 +753,50 @@ export default function App() {
       setSyncNotice(null);
     }
     try {
+      const reqStrike =
+        activeTab === 'rsi_wma'
+          ? rsiVerdictStrike
+          : activeTab === 'btst'
+            ? btstVerdictStrike
+            : activeTab === 'keltner'
+              ? kcVerdictStrike
+              : targetStrike;
+      const reqSide =
+        activeTab === 'rsi_wma'
+          ? rsiScan.direction
+          : activeTab === 'btst'
+            ? btstScan.direction
+            : activeTab === 'keltner'
+              ? kcScan.direction
+              : activeSide;
+
+      const knownPrimarySyms = Array.from(
+        new Set(
+          [
+            rsiScan.direction === 'CE'
+              ? liveChainByWeek[expIdx]?.[rsiVerdictStrike]?.ceSymbol
+              : liveChainByWeek[expIdx]?.[rsiVerdictStrike]?.peSymbol,
+            btstScan.direction === 'CE'
+              ? liveChainByWeek[expIdx]?.[btstVerdictStrike]?.ceSymbol
+              : liveChainByWeek[expIdx]?.[btstVerdictStrike]?.peSymbol,
+            activeSide === 'CE'
+              ? liveChainByWeek[expIdx]?.[targetStrike]?.ceSymbol
+              : liveChainByWeek[expIdx]?.[targetStrike]?.peSymbol,
+          ].filter((s): s is string => Boolean(s))
+        )
+      );
+      const primaryContractsQ =
+        knownPrimarySyms.length > 0
+          ? `&contracts=${encodeURIComponent(knownPrimarySyms.join(','))}`
+          : '';
+
       const [primaryResp, secondaryResp] = await Promise.all([
-        fetch(`/api/nifty-live?type=${activeSide}&expiryIndex=${expIdx}`),
-        fetch(`/api/nifty-live?type=${activeSide}&expiryIndex=${otherIdx}`),
+        fetch(
+          `/api/nifty-live?strike=${reqStrike}&type=${reqSide}&expiryIndex=${expIdx}${primaryContractsQ}`
+        ),
+        fetch(
+          `/api/nifty-live?strike=${reqStrike}&type=${reqSide}&expiryIndex=${otherIdx}`
+        ),
       ]);
 
       const primaryData = (await primaryResp.json()) as {
@@ -760,6 +806,7 @@ export default function App() {
         optionSource?: string;
         weeklyExpiry?: string | null;
         optionChain?: Record<number, LiveChainQuote>;
+        optionCandlesBySymbol?: Record<string, Candle[]>;
         lastUpdatedIst?: string;
         candles?: Candle[];
         error?: string;
@@ -773,6 +820,10 @@ export default function App() {
         ...liveChainByWeek,
       };
       const nextExpiries: Record<number, string> = { ...liveExpiryByWeek };
+      const mergedOptionCandles: Record<string, Candle[]> = {
+        ...liveOptionCandlesBySymbol,
+        ...(primaryData.optionCandlesBySymbol ?? {}),
+      };
 
       if (primaryData.optionChain) {
         nextChains[expIdx] = primaryData.optionChain;
@@ -786,6 +837,7 @@ export default function App() {
           ok: boolean;
           weeklyExpiry?: string | null;
           optionChain?: Record<number, LiveChainQuote>;
+          optionCandlesBySymbol?: Record<string, Candle[]>;
         };
         if (secData.ok && secData.optionChain) {
           nextChains[otherIdx] = secData.optionChain;
@@ -793,10 +845,14 @@ export default function App() {
         if (secData.ok && secData.weeklyExpiry) {
           nextExpiries[otherIdx] = secData.weeklyExpiry;
         }
+        if (secData.ok && secData.optionCandlesBySymbol) {
+          Object.assign(mergedOptionCandles, secData.optionCandlesBySymbol);
+        }
       }
 
       setLiveChainByWeek(nextChains);
       setLiveExpiryByWeek(nextExpiries);
+      setLiveOptionCandlesBySymbol(mergedOptionCandles);
       setLiveFeedActive(true);
       setLastSyncedIst(
         primaryData.lastUpdatedIst ??
@@ -839,10 +895,49 @@ export default function App() {
 
       // 1. Update open live orders for the selected scanner with live Option Chain LTP & Option TSL
       const updateOpenOrder = (order: AlertOrder): AlertOrder => {
-        if (
-          (activeTab === 'rsi_wma' && order.status === 'RSI_OPEN_ALERT') ||
-          (activeTab === 'btst' && order.status === 'BTST_OPEN_ALERT')
-        ) {
+        if (activeTab === 'rsi_wma' && order.status === 'RSI_OPEN_ALERT') {
+          const rQuote = nextChains[expIdx]?.[order.strike];
+          const rLive =
+            order.optionType === 'CE' ? rQuote?.ceLtp ?? null : rQuote?.peLtp ?? null;
+          if (!rLive || rLive <= 0) return order;
+          const riskPts = Math.max(1, order.estPremium - order.optionSlValue);
+          const nextHigh = Math.max(order.highSinceEntry, rLive);
+          const maxGain = nextHigh - order.estPremium;
+          let nextTsl = order.trailingSlOption;
+          if (maxGain >= riskPts * 3) {
+            nextTsl = Math.max(nextTsl, Number((order.estPremium + riskPts * 2.5).toFixed(2)));
+          } else if (maxGain >= riskPts * 2) {
+            nextTsl = Math.max(nextTsl, Number((order.estPremium + riskPts * 1.5).toFixed(2)));
+          } else if (maxGain >= riskPts) {
+            nextTsl = Math.max(nextTsl, Number(order.estPremium.toFixed(2)));
+          }
+          const pts = Number((rLive - order.estPremium).toFixed(2));
+          const hitTsl = rLive <= nextTsl;
+          return {
+            ...order,
+            action: hitTsl ? 'EXIT' : order.action,
+            exitTime: hitTsl ? currBar.time : order.exitTime,
+            exitSpot: hitTsl ? currBar.close : order.exitSpot,
+            exitOptionPrice: hitTsl ? nextTsl : order.exitOptionPrice,
+            trailingSlOption: nextTsl,
+            highSinceEntry: nextHigh,
+            pnlPoints: hitTsl ? Number((nextTsl - order.estPremium).toFixed(2)) : pts,
+            pnlInr: hitTsl
+              ? Number(((nextTsl - order.estPremium) * order.quantity).toFixed(2))
+              : Number((pts * order.quantity).toFixed(2)),
+            status: hitTsl
+              ? nextTsl >= order.estPremium + riskPts * 2.45
+                ? 'RSI_TSL_2.5R'
+                : nextTsl >= order.estPremium + riskPts * 1.45
+                  ? 'RSI_TSL_1.5R'
+                  : nextTsl >= order.estPremium - 0.05
+                    ? 'RSI_TSL_ENTRY_BE'
+                    : 'RSI_SL_HIT'
+              : order.status,
+          };
+        }
+
+        if (activeTab === 'btst' && order.status === 'BTST_OPEN_ALERT') {
           const rQuote = nextChains[expIdx]?.[order.strike];
           const rLive =
             order.optionType === 'CE' ? rQuote?.ceLtp ?? null : rQuote?.peLtp ?? null;
@@ -872,10 +967,10 @@ export default function App() {
               : Number((pts * order.quantity).toFixed(2)),
             status: hitTsl
               ? nextTsl >= order.estPremium + riskPts * 1.45
-                ? 'RSI_TSL_1:1.5'
+                ? 'BTST_TSL_1:1.5'
                 : nextTsl > order.optionSlValue
-                  ? 'RSI_TSL_0.5R'
-                  : 'RSI_SL_HIT'
+                  ? 'BTST_TSL_0.5R'
+                  : 'BTST_SL_HIT'
               : order.status,
           };
         }
@@ -976,6 +1071,63 @@ export default function App() {
       }
       setJournal((prev) => prev.map(updateOpenOrder));
 
+      // Fetch real 15m option OHLC for all intraday RSI(4)/WMA(21) trade strikes & active RSI setup if not yet cached
+      const rsiDayTradesPreview = buildTodayTradesForScanner({
+        scannerName: 'RSI(4)/WMA(21)',
+        bars: liveComputed,
+        cfg: config,
+        liveChain: nextChains[expIdx],
+        liveExpiryIso: nextExpiries[expIdx],
+        realOptionCandlesBySymbol: mergedOptionCandles,
+      });
+      const rsiAtmNow =
+        Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
+      const rsiStrikeNow =
+        rsiLive.direction === 'CE'
+          ? rsiAtmNow + config.strikeOffset * config.strikeStep
+          : rsiAtmNow - config.strikeOffset * config.strikeStep;
+      const rsiQuoteNow = nextChains[expIdx]?.[rsiStrikeNow];
+      const rsiActiveSym =
+        rsiLive.direction === 'CE'
+          ? rsiQuoteNow?.ceSymbol ?? null
+          : rsiQuoteNow?.peSymbol ?? null;
+
+      const missingRsiSymbols = Array.from(
+        new Set(
+          [
+            ...(rsiActiveSym ? [rsiActiveSym] : []),
+            ...rsiDayTradesPreview.map((t) => {
+              const q = nextChains[expIdx]?.[t.strike];
+              return t.direction === 'CE' ? q?.ceSymbol : q?.peSymbol;
+            }),
+          ]
+            .filter((s): s is string => Boolean(s))
+            .filter((s) => !mergedOptionCandles[s] || mergedOptionCandles[s].length === 0)
+        )
+      ).slice(0, 6);
+
+      if (missingRsiSymbols.length > 0) {
+        try {
+          const extraResp = await fetch(
+            `/api/nifty-live?expiryIndex=${expIdx}&contracts=${encodeURIComponent(
+              missingRsiSymbols.join(',')
+            )}`
+          );
+          if (extraResp.ok) {
+            const extraJson = (await extraResp.json()) as {
+              ok: boolean;
+              optionCandlesBySymbol?: Record<string, Candle[]>;
+            };
+            if (extraJson.ok && extraJson.optionCandlesBySymbol) {
+              Object.assign(mergedOptionCandles, extraJson.optionCandlesBySymbol);
+              setLiveOptionCandlesBySymbol({ ...mergedOptionCandles });
+            }
+          }
+        } catch {
+          // Optional option OHLC enrichment
+        }
+      }
+
       const syncAllScannerJournals = () => {
         const scanners: Array<
           'EMA+ST' | 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)'
@@ -992,6 +1144,7 @@ export default function App() {
             cfg: config,
             liveChain: nextChains[expIdx],
             liveExpiryIso: nextExpiries[expIdx],
+            realOptionCandlesBySymbol: mergedOptionCandles,
           })
             .slice()
             .reverse()
@@ -1211,6 +1364,7 @@ export default function App() {
             candleSlSpot: btstLive.spotSl,
             optionType: btstLive.direction,
             optionDelta: config.optionDelta,
+            mode: 'btst',
           });
           setArmedAlert({
             scannerName: 'BTST (3:15 PM)',
@@ -1268,6 +1422,7 @@ export default function App() {
               candleSlSpot: btstLive.spotSl,
               optionType: btstLive.direction,
               optionDelta: config.optionDelta,
+              mode: 'btst',
             });
             const btstOrder: AlertOrder = {
               orderId: `BTST-${Date.now().toString().slice(-6)}`,
@@ -1334,6 +1489,39 @@ export default function App() {
       void syncFnRef.current(undefined, { silent: true });
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    const sym =
+      rsiScan.direction === 'CE'
+        ? rsiQuote?.ceSymbol ?? null
+        : rsiQuote?.peSymbol ?? null;
+    if (!sym || liveOptionCandlesBySymbol[sym]?.length) return;
+    let cancelled = false;
+    fetch(
+      `/api/nifty-live?expiryIndex=${config.expiryWeekOffset}&contracts=${encodeURIComponent(
+        sym
+      )}`
+    )
+      .then((r) => r.json())
+      .then((d: { ok?: boolean; optionCandlesBySymbol?: Record<string, Candle[]> }) => {
+        if (!cancelled && d.ok && d.optionCandlesBySymbol) {
+          setLiveOptionCandlesBySymbol((prev) => ({
+            ...prev,
+            ...d.optionCandlesBySymbol,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    config.expiryWeekOffset,
+    rsiScan.direction,
+    rsiQuote?.ceSymbol,
+    rsiQuote?.peSymbol,
+    liveOptionCandlesBySymbol,
+  ]);
 
   useEffect(() => {
     if (!isLiveAutoScan || !marketStatus.isOpen) return;
@@ -2116,9 +2304,9 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
                     <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
-                      {rsiContract.displayName} · LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
+                      {rsiContract.displayName} · Live Chain LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
                       {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL(Candle {rsiScan.direction === 'CE' ? 'Low' : 'High'} {rsiScan.spotSl.toFixed(1)}) ₹
-                      {rsiVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+                      {rsiVerdictRisk.optionSlValue.toFixed(2)} · 1:3 Tgt ₹
                       {rsiVerdictRisk.optionTargetValue.toFixed(2)}
                     </p>
                     <CopyStrikeButton copyText={rsiContract.displayName} />
@@ -2128,10 +2316,10 @@ export default function App() {
                   </p>
                   <p className="text-[11px] font-medium text-slate-700 mt-1">
                     {rsiScan.status === 'ARMED'
-                      ? `Rule: ARMED = RSI(${config.rsiPeriod}) crossed WMA(${config.rsiWmaPeriod}). Enter ${rsiScan.direction} ONLY if price breaks ${rsiScan.direction === 'CE' ? 'High >' : 'Low <'} ${rsiScan.setupTriggerLevel?.toFixed(1)}; SL = same crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}).`
+                      ? `Rule: ARMED = RSI(${config.rsiPeriod}) crossed WMA(${config.rsiWmaPeriod}). Enter ${rsiScan.direction} ONLY if price breaks ${rsiScan.direction === 'CE' ? 'High >' : 'Low <'} ${rsiScan.setupTriggerLevel?.toFixed(1)}; SL = Armed candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}) · 1:3 Tgt (T1→Entry · T2→1.5R · T3→2.5R).`
                       : rsiScan.status === 'TRIGGERED'
-                        ? `Rule: Crossover candle breakout triggered at ${rsiScan.signalTime}. SL at crossover candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}) for 1:2 target.`
-                        : `Rule: WAIT = Awaiting fresh RSI(${config.rsiPeriod}) / WMA(${config.rsiWmaPeriod}) crossover on 15m chart (No EMA14 filter).`}
+                        ? `Rule: Crossover breakout triggered at ${rsiScan.signalTime}. SL at Armed candle ${rsiScan.direction === 'CE' ? 'Low' : 'High'} (${rsiScan.spotSl.toFixed(1)}) · 1:3 Target (T1→Entry · T2→1.5R · T3→2.5R TSL).`
+                        : `Rule: WAIT = Awaiting fresh RSI(${config.rsiPeriod}) / WMA(${config.rsiWmaPeriod}) crossover on 15m chart · 1:3 Target with T1→Entry, T2→1.5R, T3→2.5R TSL.`}
                   </p>
                 </div>
               ) : (
@@ -2219,7 +2407,8 @@ export default function App() {
                       SL ₹{armedAlert.optionSl.toFixed(2)} (Spot {armedAlert.spotSl.toFixed(1)})
                     </span>
                     <span className="text-emerald-700 font-semibold">
-                      1:2 Tgt ₹{armedAlert.optionTarget.toFixed(2)}
+                      {armedAlert.scannerName === 'RSI(4)/WMA(21)' ? '1:3 Tgt' : '1:2 Tgt'} ₹
+                      {armedAlert.optionTarget.toFixed(2)}
                     </span>
                   </div>
                 </div>
@@ -2897,6 +3086,7 @@ export default function App() {
               onChangeConfig={setConfig}
               liveChainByWeek={liveChainByWeek}
               liveExpiryByWeek={liveExpiryByWeek}
+              liveOptionCandlesBySymbol={liveOptionCandlesBySymbol}
               liveFeedActive={liveFeedActive}
               syncingLive={syncingLive}
               onSyncLiveMarket={(weekOffsetOverride) => {
@@ -3035,6 +3225,7 @@ export default function App() {
                         cfg: config,
                         liveChain: liveChainByWeek[config.expiryWeekOffset],
                         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+                        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
                       });
                       handleSyncScannerTradesToJournal(journalTab, todayEntries);
                     }}

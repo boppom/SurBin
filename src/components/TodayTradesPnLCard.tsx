@@ -119,7 +119,7 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
               SL ₹{armedSetup.optionSl.toFixed(2)}
             </span>
             <span className="text-emerald-700 font-semibold">
-              1:2 Tgt ₹{armedSetup.optionTarget.toFixed(2)}
+              {scannerName === 'RSI(4)/WMA(21)' ? '1:3 Tgt' : '1:2 Tgt'} ₹{armedSetup.optionTarget.toFixed(2)}
             </span>
           </div>
         </div>

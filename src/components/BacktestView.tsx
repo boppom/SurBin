@@ -52,7 +52,7 @@ const SCANNER_META: Record<
     color: '#7C3AED',
     badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
     borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
-    shortRule: 'Pure RSI(4)/WMA(21) cross (No EMA14) · Candle H/L trigger · 0.5R & 1.5R TSL',
+    shortRule: 'Pure RSI(4)/WMA(21) cross (No EMA14) · 1:3 Target · T1→Entry, T2→1.5R, T3→2.5R TSL',
   },
   'BTST (3:15 PM)': {
     color: '#D97706',
