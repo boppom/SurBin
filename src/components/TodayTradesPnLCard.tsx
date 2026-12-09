@@ -75,24 +75,45 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
         </div>
       </div>
 
-      {/* Live Armed Candle Alert Strip */}
-      {armedSetup && armedSetup.status === 'ARMED' && armedSetup.triggerLevel !== null && (
-        <div className="px-4 py-3 bg-blue-50/80 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3">
+      {/* Live Armed / BTST 3:15 PM Alert Strip */}
+      {armedSetup &&
+        ((armedSetup.status === 'ARMED' && armedSetup.triggerLevel !== null) ||
+          (scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED')) && (
+        <div
+          className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3 ${
+            scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
+              ? armedSetup.direction === 'CE'
+                ? 'bg-emerald-50 border-emerald-300'
+                : 'bg-red-50 border-red-300'
+              : 'bg-blue-50/80 border-blue-200'
+          }`}
+        >
           <div className="flex items-start gap-2.5">
-            <BellRing className="w-4 h-4 text-blue-700 shrink-0 mt-0.5 animate-pulse" />
+            <BellRing
+              className={`w-4 h-4 shrink-0 mt-0.5 animate-pulse ${
+                scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
+                  ? armedSetup.direction === 'CE'
+                    ? 'text-emerald-700'
+                    : 'text-red-700'
+                  : 'text-blue-700'
+              }`}
+            />
             <div className="text-xs">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="font-bold text-blue-950">
+                <p className="font-bold text-slate-950">
                   {scannerName === 'BTST (3:15 PM)'
-                    ? `BTST ARMED CROSSOVER (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                    ? armedSetup.status === 'TRIGGERED'
+                      ? `BTST 3:15 PM ALERT FORMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                      : `BTST 3:15 PM PRE-ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
                     : `ARMED CANDLE ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`}
                 </p>
                 <CopyStrikeButton copyText={armedSetup.strikeLabel} />
               </div>
-              <p className="text-blue-900 mt-0.5">
+              <p className="text-slate-800 mt-0.5">
                 {scannerName === 'BTST (3:15 PM)' ? (
                   <>
-                    Crossover happened before close ({armedSetup.direction === 'CE' ? 'Cross Above' : 'Cross Down'}) · Triggers BUY{' '}
+                    RSI(4) {armedSetup.direction === 'CE' ? '> 70 (ATM CE)' : '< 30 (ATM PE)'} condition formed ·{' '}
+                    {armedSetup.status === 'TRIGGERED' ? 'Triggers BUY' : 'Ready for BUY'}{' '}
                     <strong>{armedSetup.strikeLabel}</strong> at 3:15 PM without waiting for H/L break · Spot SL {armedSetup.spotSl.toFixed(1)}
                   </>
                 ) : (
@@ -100,7 +121,7 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
                     Ready for entry: Take BUY {armedSetup.strikeLabel} as soon as Spot breaks{' '}
                     <span className="font-mono font-bold">
                       {armedSetup.direction === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
-                      {armedSetup.triggerLevel.toFixed(1)}
+                      {armedSetup.triggerLevel?.toFixed(1)}
                     </span>{' '}
                     · Spot SL {armedSetup.spotSl.toFixed(1)}
                   </>

@@ -6,7 +6,6 @@ import {
   calculateRsiWmaOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
-  getRsiWmaChecklist,
   scanRsiWmaScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -67,10 +66,6 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
 
   const scan = useMemo(() => scanRsiWmaScanner(bars, config), [bars, config]);
-  const checklist = useMemo(
-    () => getRsiWmaChecklist(scan.latestBar, scan, config),
-    [scan, config]
-  );
 
   const activeSide: 'CE' | 'PE' = scan.direction;
   const signalAtm = Math.round(scan.entrySpot / config.strikeStep) * config.strikeStep;
@@ -354,7 +349,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                 }`}
               >
                 RSI({config.rsiPeriod}) {scan.latestBar.rsi4.toFixed(1)} {rsiBullishBias ? '≥' : '<'}{' '}
-                WMA({config.rsiWmaPeriod}) {scan.latestBar.rsiWma21.toFixed(1)} (Pure Oscillator · No EMA14)
+                WMA({config.rsiWmaPeriod}) {scan.latestBar.rsiWma21.toFixed(1)}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -669,7 +664,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               {scan.dayPrefix})
             </h2>
             <p className="text-xs text-slate-500">
-              Pure RSI/WMA cross + High/Low break (No EMA14) · 1:3 Target · T1→Entry · T2→1.5R · T3→2.5R TSL
+              Intraday 15m oscillator swing timeline for NIFTY spot &amp; ATM options.
             </p>
           </div>
 
@@ -732,76 +727,40 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           </div>
         </section>
 
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Rules
-              </h2>
-              <p className="text-xs text-slate-500">
-                Pure oscillator cross (No EMA14) · Armed L/H SL · 1:3 Target · T1→Entry · T2→1.5R · T3→2.5R
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onLogRsiAlert({
-                  barClose: scan.entrySpot,
-                  barTime: scan.signalTime,
-                  dir: activeSide,
-                  reason: scan.reason,
-                  optionEntry: effectiveEntryPremium,
-                  optionSlValue: rsiRisk.optionSlValue,
-                  optionTargetValue: rsiRisk.optionTargetValue,
-                  spotSl: scan.spotSl,
-                  spotTarget: scan.spotTarget,
-                  symbol: activeContractSymbol ?? contract.symbol,
-                  displayName: contract.displayName,
-                  strike: contract.strike,
-                  quantity: contract.quantity,
-                  capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <BellRing className="w-3.5 h-3.5" />
-              <span>Log RSI Alert</span>
-            </button>
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 self-start">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator Scanner
+            </h2>
+            <p className="text-xs text-slate-500">
+              Fast intraday momentum oscillator scanner tracking NIFTY ATM option swings.
+            </p>
           </div>
-
-          <div className="divide-y divide-slate-100">
-            {checklist.map((item) => {
-              const stateLabel = item.bullish
-                ? 'BULL / CE'
-                : item.bearish
-                  ? 'BEAR / PE'
-                  : 'NEUTRAL';
-              const stateColor = item.bullish
-                ? 'text-emerald-700'
-                : item.bearish
-                  ? 'text-red-700'
-                  : 'text-slate-500';
-
-              return (
-                <div
-                  key={item.label}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-900 truncate">
-                      {item.label}
-                    </p>
-                    <p className="text-xs font-mono tabular-nums text-slate-500 truncate">
-                      {item.valueText}
-                    </p>
-                  </div>
-                  <span className={`text-xs font-mono font-semibold shrink-0 ${stateColor}`}>
-                    {stateLabel}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onLogRsiAlert({
+                barClose: scan.entrySpot,
+                barTime: scan.signalTime,
+                dir: activeSide,
+                reason: scan.reason,
+                optionEntry: effectiveEntryPremium,
+                optionSlValue: rsiRisk.optionSlValue,
+                optionTargetValue: rsiRisk.optionTargetValue,
+                spotSl: scan.spotSl,
+                spotTarget: scan.spotTarget,
+                symbol: activeContractSymbol ?? contract.symbol,
+                displayName: contract.displayName,
+                strike: contract.strike,
+                quantity: contract.quantity,
+                capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            <span>Log RSI Alert</span>
+          </button>
         </div>
       </div>
     </div>

@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, Clock, RefreshCw } from 'lucide-react';
-import { ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
+import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
   buildTodayTradesForScanner,
   calculateRsiWmaOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
-  getBtstChecklist,
   scanBtstScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -27,6 +26,7 @@ interface BtstScannerViewProps {
   onChangeConfig: (next: StrategyConfig) => void;
   liveChainByWeek: Record<number, Record<number, LiveChainQuote>>;
   liveExpiryByWeek: Record<number, string>;
+  liveOptionCandlesBySymbol?: Record<string, Candle[]>;
   liveFeedActive: boolean;
   syncingLive: boolean;
   onSyncLiveMarket: (weekOffsetOverride?: number) => void;
@@ -56,6 +56,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
   onChangeConfig,
   liveChainByWeek,
   liveExpiryByWeek,
+  liveOptionCandlesBySymbol,
   syncingLive,
   onSyncLiveMarket,
   onLogBtstAlert,
@@ -65,18 +66,11 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
 
   const scan = useMemo(() => scanBtstScanner(bars, config), [bars, config]);
-  const checklist = useMemo(
-    () => getBtstChecklist(scan.latestBar, scan, config),
-    [scan, config]
-  );
 
-  const btstOffset = 1; // ATM + 1 strike offset (CE = ATM+50, PE = ATM-50)
+  const btstOffset = 0; // ATM strike (CE = ATM, PE = ATM)
   const activeSide: 'CE' | 'PE' = scan.direction;
   const signalAtm = Math.round(scan.entrySpot / config.strikeStep) * config.strikeStep;
-  const targetStrike =
-    activeSide === 'CE'
-      ? signalAtm + btstOffset * config.strikeStep
-      : signalAtm - btstOffset * config.strikeStep;
+  const targetStrike = signalAtm;
 
   const currQuote = liveChainByWeek[0]?.[targetStrike];
   const nextQuote = liveChainByWeek[1]?.[targetStrike];
@@ -85,6 +79,12 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
   const nextLiveLtp =
     activeSide === 'CE' ? nextQuote?.ceLtp ?? null : nextQuote?.peLtp ?? null;
   const liveMatchedLtp = config.expiryWeekOffset === 0 ? currLiveLtp : nextLiveLtp;
+  const activeQuote = config.expiryWeekOffset === 0 ? currQuote : nextQuote;
+  const activeContractSymbol =
+    activeSide === 'CE' ? activeQuote?.ceSymbol ?? null : activeQuote?.peSymbol ?? null;
+  const realOptionCandles = activeContractSymbol
+    ? liveOptionCandlesBySymbol?.[activeContractSymbol]
+    : undefined;
 
   const contract = useMemo(
     () =>
@@ -195,7 +195,8 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         config.optionDelta,
         config.impliedVolatility,
         config.rsiPeriod,
-        config.rsiWmaPeriod
+        config.rsiWmaPeriod,
+        realOptionCandles
       ),
     [
       bars,
@@ -207,6 +208,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
       config.impliedVolatility,
       config.rsiPeriod,
       config.rsiWmaPeriod,
+      realOptionCandles,
     ]
   );
 
@@ -218,8 +220,9 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         cfg: config,
         liveChain: liveChainByWeek[config.expiryWeekOffset],
         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
       }),
-    [bars, config, liveChainByWeek, liveExpiryByWeek]
+    [bars, config, liveChainByWeek, liveExpiryByWeek, liveOptionCandlesBySymbol]
   );
 
   const latestOpenTrade = useMemo(
@@ -279,7 +282,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             : 'text-slate-600 hover:text-slate-900'
         }`}
       >
-        Option (ATM+1: {contract.strike} {activeSide})
+        Option (ATM: {contract.strike} {activeSide})
       </button>
       <button
         type="button"
@@ -297,7 +300,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 1. BTST (3:15 PM) Entry & ATM+1 Trade Levels Card */}
+      {/* 1. BTST (3:15 PM) Entry & ATM Trade Levels Card */}
       <section
         className={`rounded-xl border p-4 space-y-3 ${
           scan.status === 'TRIGGERED'
@@ -320,9 +323,9 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
                 }`}
               >
                 {scan.status === 'TRIGGERED'
-                  ? `BTST BUY ATM+1 ${activeSide}`
+                  ? `BTST BUY ATM ${activeSide}`
                   : scan.status === 'ARMED'
-                    ? `ARMED ${activeSide}`
+                    ? `PRE-ARMED ATM ${activeSide}`
                     : 'WAIT'}
               </span>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold bg-amber-100 text-amber-900 border border-amber-300">
@@ -333,7 +336,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">
-                ATM + 1 ({contract.displayName}) · {contract.expiryInfo.expiryLabel} (
+                ATM ({contract.displayName}) · {contract.expiryInfo.expiryLabel} (
                 {contract.expiryInfo.dteLabel})
               </h2>
               <CopyStrikeButton
@@ -402,14 +405,37 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
           </div>
         </div>
 
-        {/* Armed / Triggered Crossover Strip for 3:15 PM BTST Window */}
-        {scan.status === 'ARMED' && scan.setupTriggerLevel !== null && (
-          <div className="px-3.5 py-2 bg-amber-600 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+        {/* Armed / Triggered RSI Alert Strip for 3:15 PM BTST Window */}
+        {scan.status === 'TRIGGERED' && (
+          <div
+            className={`px-3.5 py-2.5 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
+              activeSide === 'CE' ? 'bg-emerald-700' : 'bg-red-700'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-2">
+              <BellRing className="w-4 h-4 shrink-0 animate-pulse" />
               <span className="font-bold">
-                3:15 PM BTST ARMED CROSSOVER ({scan.signalTime}) · {contract.displayName} · Cross{' '}
-                {activeSide === 'CE' ? 'ABOVE' : 'BELOW'} happened — places ATM+1 {activeSide}{' '}
-                at 3:15 PM without waiting for H/L break
+                BTST 3:15 PM ALERT FORMED ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
+                {scan.latestBar.rsi4.toFixed(1)} {activeSide === 'CE' ? '> 70' : '< 30'} → BUY ATM{' '}
+                {contract.displayName} (No H/L wait)
+              </span>
+              <CopyStrikeButton copyText={contract.displayName} />
+            </div>
+            <span>
+              SL ₹{btstRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
+              {btstRisk.optionTargetValue.toFixed(2)}
+            </span>
+          </div>
+        )}
+
+        {scan.status === 'ARMED' && scan.setupTriggerLevel !== null && (
+          <div className="px-3.5 py-2.5 bg-amber-600 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              <BellRing className="w-4 h-4 shrink-0 animate-pulse" />
+              <span className="font-bold">
+                3:15 PM BTST PRE-ALERT ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
+                {scan.latestBar.rsi4.toFixed(1)} {activeSide === 'CE' ? '> 70' : '< 30'} → ATM{' '}
+                {contract.displayName} ready at 3:15 PM
               </span>
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
@@ -424,7 +450,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
           <div className="bg-white border border-slate-200 rounded-lg p-3">
             <p className="text-[11px] font-medium text-slate-500">
-              ATM+1 Entry &amp; Cap (Lot {config.lotSize})
+              ATM Entry &amp; Cap (Lot {config.lotSize})
             </p>
             <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
               ₹{contract.estimatedPremium.toFixed(2)}
@@ -497,7 +523,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         </div>
       </section>
 
-      {/* 2. Spot & ATM+1 Option Charts */}
+      {/* 2. Spot & ATM Option Charts */}
       <div className="space-y-3">
         <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs">
@@ -505,9 +531,8 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             {chartSwitcher}
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-600">
-            BTST 3:15 PM · ATM+1 ({contract.displayName}) · RSI({config.rsiPeriod}){' '}
-            {scan.latestBar.rsi4.toFixed(1)} · WMA({config.rsiWmaPeriod}){' '}
-            {scan.latestBar.rsiWma21.toFixed(1)}
+            BTST 3:15 PM · ATM ({contract.displayName}) · RSI({config.rsiPeriod}){' '}
+            {scan.latestBar.rsi4.toFixed(1)} (&gt;70 CE / &lt;30 PE)
           </span>
         </div>
 
@@ -543,7 +568,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
               }
               targetPremium={btstRisk.optionTargetValue}
               capitalRequired={contract.capitalRequired}
-              expiryBadge={`${contract.expiryInfo.expiryLabel} · ATM+1 BTST`}
+              expiryBadge={`${contract.expiryInfo.expiryLabel} · ATM BTST`}
               strategyMode="rsi_wma"
               showRsiOscillator={true}
               rsiPeriod={config.rsiPeriod}
@@ -565,7 +590,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             }
             targetPremium={btstRisk.optionTargetValue}
             capitalRequired={contract.capitalRequired}
-            expiryBadge={`${contract.expiryInfo.expiryLabel} · ATM+1 BTST`}
+            expiryBadge={`${contract.expiryInfo.expiryLabel} · ATM BTST`}
             strategyMode="rsi_wma"
             showRsiOscillator={true}
             rsiPeriod={config.rsiPeriod}
@@ -625,7 +650,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
               Recent 3:15 PM BTST Window Candles (15:00 – 15:30 IST)
             </h2>
             <p className="text-xs text-slate-500">
-              Crossover happened at 3:15 PM (No H/L Break Wait) → Cross Above = ATM+1 CE · Cross Down = ATM+1 PE
+              Closing-window (15:00 – 15:30 IST) candles &amp; RSI readings.
             </p>
           </div>
 
@@ -636,8 +661,8 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
               </div>
             ) : (
               closingWindowBars.map((b) => {
-                const isBull = b.rsiCrossUp;
-                const isBear = b.rsiCrossDown;
+                const isBull = b.rsi4 > 70;
+                const isBear = b.rsi4 < 30;
                 return (
                   <div
                     key={b.time}
@@ -662,10 +687,10 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
                       </div>
                       <p className="text-slate-600 truncate mt-0.5">
                         {isBull
-                          ? `RSI(${config.rsiPeriod}) crossed ABOVE WMA(${config.rsiWmaPeriod}) → Place ATM+1 CE (No H/L wait)`
+                          ? `RSI(${config.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Alert & Place ATM CE (No H/L wait)`
                           : isBear
-                            ? `RSI(${config.rsiPeriod}) crossed BELOW WMA(${config.rsiWmaPeriod}) → Place ATM+1 PE (No H/L wait)`
-                            : `RSI(${config.rsiPeriod}) ${b.rsi4.toFixed(1)} ${b.rsi4 >= b.rsiWma21 ? '>' : '<'} WMA(${config.rsiWmaPeriod}) ${b.rsiWma21.toFixed(1)}`}
+                            ? `RSI(${config.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Alert & Place ATM PE (No H/L wait)`
+                            : `RSI(${config.rsiPeriod}) ${b.rsi4.toFixed(1)} is between 30–70 (No 3:15 PM BTST alert)`}
                       </p>
                     </div>
                     <span
@@ -677,7 +702,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
                             : 'text-slate-400'
                       }`}
                     >
-                      {isBull ? 'CROSS UP · CE' : isBear ? 'CROSS DN · PE' : 'NO CROSS'}
+                      {isBull ? 'RSI > 70 · ATM CE' : isBear ? 'RSI < 30 · ATM PE' : 'NO ALERT'}
                     </span>
                   </div>
                 );
@@ -686,76 +711,40 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
           </div>
         </section>
 
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                BTST (3:15 PM) Rules · RSI({config.rsiPeriod}) &amp; WMA({config.rsiWmaPeriod})
-              </h2>
-              <p className="text-xs text-slate-500">
-                15:15–15:30 window · Direct crossover trigger (no H/L break wait) → ATM+1 CE / PE · Exit next morning
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onLogBtstAlert({
-                  barClose: scan.entrySpot,
-                  barTime: scan.signalTime,
-                  dir: activeSide,
-                  reason: scan.reason,
-                  optionEntry: contract.estimatedPremium,
-                  optionSlValue: btstRisk.optionSlValue,
-                  optionTargetValue: btstRisk.optionTargetValue,
-                  spotSl: scan.spotSl,
-                  spotTarget: scan.spotTarget,
-                  symbol: contract.symbol,
-                  displayName: contract.displayName,
-                  strike: contract.strike,
-                  quantity: contract.quantity,
-                  capitalRequired: contract.capitalRequired,
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <BellRing className="w-3.5 h-3.5" />
-              <span>Log BTST Alert</span>
-            </button>
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 self-start">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              BTST (3:15 PM) ATM Scanner
+            </h2>
+            <p className="text-xs text-slate-500">
+              Closing-window overnight momentum scanner for NIFTY ATM options.
+            </p>
           </div>
-
-          <div className="divide-y divide-slate-100">
-            {checklist.map((item) => {
-              const stateLabel = item.bullish
-                ? 'BULL / CE'
-                : item.bearish
-                  ? 'BEAR / PE'
-                  : 'NEUTRAL';
-              const stateColor = item.bullish
-                ? 'text-emerald-700'
-                : item.bearish
-                  ? 'text-red-700'
-                  : 'text-slate-500';
-
-              return (
-                <div
-                  key={item.label}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-900 truncate">
-                      {item.label}
-                    </p>
-                    <p className="text-xs font-mono tabular-nums text-slate-500 truncate">
-                      {item.valueText}
-                    </p>
-                  </div>
-                  <span className={`text-xs font-mono font-semibold shrink-0 ${stateColor}`}>
-                    {stateLabel}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onLogBtstAlert({
+                barClose: scan.entrySpot,
+                barTime: scan.signalTime,
+                dir: activeSide,
+                reason: scan.reason,
+                optionEntry: contract.estimatedPremium,
+                optionSlValue: btstRisk.optionSlValue,
+                optionTargetValue: btstRisk.optionTargetValue,
+                spotSl: scan.spotSl,
+                spotTarget: scan.spotTarget,
+                symbol: contract.symbol,
+                displayName: contract.displayName,
+                strike: contract.strike,
+                quantity: contract.quantity,
+                capitalRequired: contract.capitalRequired,
+              })
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BellRing className="w-3.5 h-3.5" />
+            <span>Log BTST Alert</span>
+          </button>
         </div>
       </div>
     </div>

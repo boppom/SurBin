@@ -1597,9 +1597,8 @@ export function scanBtstScanner(
         ? '15:00 CANDLE (CLOSES AT 3:15 PM)'
         : 'WAITING FOR 3:15 PM WINDOW';
 
-  // For BTST ONLY: we do NOT wait for High/Low breakout because 3:15 PM is the last candle before close.
-  // If an Armed crossover candle occurs on 15:00 (closes at 3:15 PM) or 15:15–15:30 (before market close),
-  // trigger immediately on the crossover without waiting for High/Low break.
+  // For BTST (3:15 PM): check RSI(4) > 70 for ATM CE and RSI(4) < 30 for ATM PE.
+  // 15:00 candle (closing at 3:15 PM) pre-arms the alert; 15:15–15:30 triggers the ATM CE/PE alert immediately without H/L break wait.
   let armed1500: {
     direction: 'CE' | 'PE';
     bar: ComputedBar;
@@ -1619,24 +1618,16 @@ export function scanBtstScanner(
   for (const b of dayBars) {
     const { hhmm } = splitBarTime(b.time);
 
-    if (armed1500 !== null) {
-      if (armed1500.direction === 'CE' && b.rsiCrossDown) {
-        armed1500 = null;
-      } else if (armed1500.direction === 'PE' && b.rsiCrossUp) {
-        armed1500 = null;
-      }
-    }
-
     if (hhmm === '15:00') {
-      if (b.rsiCrossUp) {
+      if (b.rsi4 > 70) {
         armed1500 = { direction: 'CE', bar: b, slSpot: b.low };
-      } else if (b.rsiCrossDown) {
+      } else if (b.rsi4 < 30) {
         armed1500 = { direction: 'PE', bar: b, slSpot: b.high };
       }
     }
 
-    if (hhmm >= '15:15' && hhmm <= '15:30') {
-      if (b.rsiCrossUp) {
+    if (hhmm >= '15:15' && hhmm <= '15:30' && btstTriggered === null) {
+      if (b.rsi4 > 70) {
         btstTriggered = {
           direction: 'CE',
           bar: b,
@@ -1644,9 +1635,9 @@ export function scanBtstScanner(
           entrySpot: b.close,
           slSpot: b.low,
           triggerLevel: b.close,
-          reason: `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · No H/L break wait · Place ATM+1 CE`,
+          reason: `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Condition formed for ATM CE`,
         };
-      } else if (b.rsiCrossDown) {
+      } else if (b.rsi4 < 30) {
         btstTriggered = {
           direction: 'PE',
           bar: b,
@@ -1654,35 +1645,27 @@ export function scanBtstScanner(
           entrySpot: b.close,
           slSpot: b.high,
           triggerLevel: b.close,
-          reason: `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · No H/L break wait · Place ATM+1 PE`,
-        };
-      } else if (
-        btstTriggered === null &&
-        armed1500 !== null &&
-        ((armed1500.direction === 'CE' && b.rsi4 > b.rsiWma21) ||
-          (armed1500.direction === 'PE' && b.rsi4 < b.rsiWma21))
-      ) {
-        btstTriggered = {
-          direction: armed1500.direction,
-          bar: b,
-          setupTime: armed1500.bar.time,
-          entrySpot: b.close,
-          slSpot: armed1500.slSpot,
-          triggerLevel: armed1500.bar.close,
-          reason: `3:15 PM BTST Crossover Confirmed (${armed1500.bar.time} → ${b.time}): RSI(${cfg.rsiPeriod})/WMA(${cfg.rsiWmaPeriod}) Cross ${armed1500.direction === 'CE' ? 'Above' : 'Down'} · No H/L break wait · Place ATM+1 ${armed1500.direction}`,
+          reason: `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Condition formed for ATM PE`,
         };
       }
     }
   }
 
   let status: 'TRIGGERED' | 'ARMED' | 'WAIT' = 'WAIT';
-  let direction: 'CE' | 'PE' = latestBar.rsi4 >= latestBar.rsiWma21 ? 'CE' : 'PE';
+  let direction: 'CE' | 'PE' =
+    latestBar.rsi4 > 70
+      ? 'CE'
+      : latestBar.rsi4 < 30
+        ? 'PE'
+        : latestBar.rsi4 >= 50
+          ? 'CE'
+          : 'PE';
   let signalBar = latestBar;
   let setupTime = latestBar.time;
   let entrySpot = latestBar.close;
   let setupTriggerLevel: number | null = null;
   let spotSl = direction === 'CE' ? latestBar.low : latestBar.high;
-  let reason = `Awaiting 3:15 PM closing crossover on RSI(${cfg.rsiPeriod})/WMA(${cfg.rsiWmaPeriod}) — triggers ATM+1 CE/PE directly without H/L break wait`;
+  let reason = `Awaiting 3:15 PM BTST condition: RSI(${cfg.rsiPeriod}) > 70 for ATM CE or < 30 for ATM PE (Current RSI: ${latestBar.rsi4.toFixed(1)})`;
 
   if (btstTriggered !== null) {
     status = 'TRIGGERED';
@@ -1693,7 +1676,7 @@ export function scanBtstScanner(
     setupTriggerLevel = btstTriggered.triggerLevel;
     spotSl = btstTriggered.slSpot;
     reason = btstTriggered.reason;
-  } else if (armed1500 !== null) {
+  } else if (armed1500 !== null && latestHhmm < '15:15') {
     status = 'ARMED';
     direction = armed1500.direction;
     signalBar = armed1500.bar;
@@ -1701,7 +1684,7 @@ export function scanBtstScanner(
     entrySpot = armed1500.bar.close;
     setupTriggerLevel = armed1500.bar.close;
     spotSl = armed1500.slSpot;
-    reason = `15:00 Armed Crossover (${armed1500.bar.time}): RSI(${cfg.rsiPeriod}) crossed ${direction === 'CE' ? 'ABOVE' : 'BELOW'} WMA(${cfg.rsiWmaPeriod}) · Triggers ATM+1 ${direction} at 3:15 PM without H/L break wait`;
+    reason = `15:00 Pre-Alert (${armed1500.bar.time}): RSI(${cfg.rsiPeriod}) = ${armed1500.bar.rsi4.toFixed(1)} (${direction === 'CE' ? '> 70' : '< 30'}) → Triggers ATM ${direction} alert at 3:15 PM`;
   }
 
   const spotRisk = Number(
@@ -1725,7 +1708,7 @@ export function scanBtstScanner(
     spotSl,
     spotRisk,
     spotTarget,
-    strikeOffset: 1,
+    strikeOffset: 0,
     reason,
     latestBar,
   };
@@ -1744,27 +1727,33 @@ export function getBtstChecklist(
       valueText: scan.windowLabel,
     },
     {
-      label: `Basis RSI(${cfg.rsiPeriod}) & WMA(${cfg.rsiWmaPeriod}) Crossover (No EMA14 Filter)`,
-      bullish: bar.rsi4 > bar.rsiWma21,
-      bearish: bar.rsi4 < bar.rsiWma21,
-      valueText: `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(2)} vs WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(2)}`,
+      label: `RSI(${cfg.rsiPeriod}) Threshold: > 70 for ATM CE · < 30 for ATM PE`,
+      bullish: bar.rsi4 > 70,
+      bearish: bar.rsi4 < 30,
+      valueText: `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(2)} — ${
+        bar.rsi4 > 70
+          ? '> 70 (ATM CE CONDITION FORMED)'
+          : bar.rsi4 < 30
+            ? '< 30 (ATM PE CONDITION FORMED)'
+            : 'Inside 30–70 (No BTST Alert)'
+      }`,
     },
     {
-      label: 'Direct Crossover Alert (No High / Low Breakout Wait)',
+      label: 'Direct 3:15 PM Alert Trigger (No High / Low Breakout Wait)',
       bullish: scan.status === 'TRIGGERED' && scan.direction === 'CE',
       bearish: scan.status === 'TRIGGERED' && scan.direction === 'PE',
       valueText:
         scan.status === 'TRIGGERED'
-          ? `TRIGGERED: Cross ${scan.direction === 'CE' ? 'Above' : 'Down'} Happened → Place ATM+1 ${scan.direction}`
+          ? `ALERT TRIGGERED: RSI(${cfg.rsiPeriod}) ${scan.direction === 'CE' ? '> 70' : '< 30'} → Buy ATM ${scan.direction}`
           : scan.status === 'ARMED'
-            ? `ARMED (15:00 Cross ${scan.direction === 'CE' ? 'Above' : 'Down'}) → Ready for 3:15 PM Entry`
-            : 'Awaiting 3:15 PM RSI/WMA Crossover',
+            ? `PRE-ARMED (15:00 RSI ${scan.direction === 'CE' ? '> 70' : '< 30'}) → Alert at 3:15 PM`
+            : 'Waiting for RSI > 70 (CE) or < 30 (PE) at 3:15 PM',
     },
     {
-      label: 'Strike Selection: ATM + 1 Step OTM (CE = ATM+50 / PE = ATM-50)',
-      bullish: scan.direction === 'CE',
-      bearish: scan.direction === 'PE',
-      valueText: `ATM + 1 ${scan.direction} · Exit Next Morning (09:15–09:30)`,
+      label: 'Strike Selection: ATM Strike (CE = ATM / PE = ATM)',
+      bullish: scan.direction === 'CE' && (bar.rsi4 > 70 || scan.status !== 'WAIT'),
+      bearish: scan.direction === 'PE' && (bar.rsi4 < 30 || scan.status !== 'WAIT'),
+      valueText: `ATM ${scan.direction} · Exit Next Morning (09:15–09:30)`,
     },
   ];
 }
@@ -2689,44 +2678,27 @@ export function buildTodayTradesForScanner(params: {
       reason = b.rsiReason;
     } else if (scannerName === 'BTST (3:15 PM)' && !btstEnteredToday) {
       const { hhmm } = splitBarTime(b.time);
-      const prevDayBar = i > 0 ? dayBars[i - 1] : null;
-      const prev1500CrossUp =
-        prevDayBar !== null && splitBarTime(prevDayBar.time).hhmm === '15:00' && prevDayBar.rsiCrossUp;
-      const prev1500CrossDown =
-        prevDayBar !== null && splitBarTime(prevDayBar.time).hhmm === '15:00' && prevDayBar.rsiCrossDown;
 
       if (hhmm >= '15:15' && hhmm <= '15:30') {
-        if (b.rsiCrossUp) {
+        if (b.rsi4 > 70) {
           triggered = true;
           direction = 'CE';
           entrySpot = b.close;
           spotSl = b.low;
-          reason = `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · No H/L wait · Place ATM+1 CE`;
-        } else if (b.rsiCrossDown) {
+          reason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Place ATM CE`;
+        } else if (b.rsi4 < 30) {
           triggered = true;
           direction = 'PE';
           entrySpot = b.close;
           spotSl = b.high;
-          reason = `3:15 PM BTST Crossover Happened (${b.time}): RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · No H/L wait · Place ATM+1 PE`;
-        } else if (prev1500CrossUp && prevDayBar && b.rsi4 > b.rsiWma21) {
-          triggered = true;
-          direction = 'CE';
-          entrySpot = b.close;
-          spotSl = prevDayBar.low;
-          reason = `3:15 PM BTST Crossover Confirmed (${prevDayBar.time} → ${b.time}): Cross Above without H/L wait · Place ATM+1 CE`;
-        } else if (prev1500CrossDown && prevDayBar && b.rsi4 < b.rsiWma21) {
-          triggered = true;
-          direction = 'PE';
-          entrySpot = b.close;
-          spotSl = prevDayBar.high;
-          reason = `3:15 PM BTST Crossover Confirmed (${prevDayBar.time} → ${b.time}): Cross Down without H/L wait · Place ATM+1 PE`;
+          reason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Place ATM PE`;
         }
       }
     }
 
     if (triggered) {
       if (scannerName === 'BTST (3:15 PM)') btstEnteredToday = true;
-      const effectiveOffset = scannerName === 'BTST (3:15 PM)' ? 1 : cfg.strikeOffset;
+      const effectiveOffset = scannerName === 'BTST (3:15 PM)' ? 0 : cfg.strikeOffset;
       const expInfo = getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveExpiryIso);
       const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
       const strike =
@@ -3826,43 +3798,18 @@ function runSingleScannerSixMonth(
       spotSl = b.rsiSlLevel ?? (direction === 'CE' ? b.low : b.high);
       logicReason = b.rsiReason;
     } else if (isBtstScanner) {
-      const prevBarSameDay =
-        i > warmup && splitBarTime(allBars[i - 1].time).dayKey === dayKey
-          ? allBars[i - 1]
-          : null;
-      const prev1500Up =
-        prevBarSameDay !== null &&
-        splitBarTime(prevBarSameDay.time).hhmm === '15:00' &&
-        prevBarSameDay.rsiCrossUp;
-      const prev1500Down =
-        prevBarSameDay !== null &&
-        splitBarTime(prevBarSameDay.time).hhmm === '15:00' &&
-        prevBarSameDay.rsiCrossDown;
-
-      if (b.rsiCrossUp) {
+      if (b.rsi4 > 70) {
         triggered = true;
         direction = 'CE';
         entrySpot = b.close;
         spotSl = b.low;
-        logicReason = `3:15 PM BTST Crossover Happened (${b.time}): Cross Above -> ATM+1 CE (No H/L wait)`;
-      } else if (b.rsiCrossDown) {
+        logicReason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} > 70 -> ATM CE`;
+      } else if (b.rsi4 < 30) {
         triggered = true;
         direction = 'PE';
         entrySpot = b.close;
         spotSl = b.high;
-        logicReason = `3:15 PM BTST Crossover Happened (${b.time}): Cross Down -> ATM+1 PE (No H/L wait)`;
-      } else if (prev1500Up && prevBarSameDay && b.rsi4 > b.rsiWma21) {
-        triggered = true;
-        direction = 'CE';
-        entrySpot = b.close;
-        spotSl = prevBarSameDay.low;
-        logicReason = `3:15 PM BTST Crossover Confirmed (${prevBarSameDay.time} → ${b.time}): Cross Above -> ATM+1 CE (No H/L wait)`;
-      } else if (prev1500Down && prevBarSameDay && b.rsi4 < b.rsiWma21) {
-        triggered = true;
-        direction = 'PE';
-        entrySpot = b.close;
-        spotSl = prevBarSameDay.high;
-        logicReason = `3:15 PM BTST Crossover Confirmed (${prevBarSameDay.time} → ${b.time}): Cross Down -> ATM+1 PE (No H/L wait)`;
+        logicReason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} < 30 -> ATM PE`;
       }
     }
 
@@ -3876,7 +3823,7 @@ function runSingleScannerSixMonth(
 
     if (isBtstScanner) btstEnteredDays.add(dayKey);
 
-    const effectiveOffset = isBtstScanner ? 1 : cfg.strikeOffset;
+    const effectiveOffset = isBtstScanner ? 0 : cfg.strikeOffset;
     const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
     const strike =
       direction === 'CE'

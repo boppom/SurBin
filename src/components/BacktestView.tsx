@@ -45,32 +45,32 @@ const SCANNER_META: Record<
     color: string;
     badgeBg: string;
     borderActive: string;
-    shortRule: string;
+    shortDescription: string;
   }
 > = {
   'RSI(4)/WMA(21)': {
     color: '#7C3AED',
     badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
     borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
-    shortRule: 'Pure RSI(4)/WMA(21) cross (No EMA14) · 1:3 Target · T1→Entry, T2→1.5R, T3→2.5R TSL',
+    shortDescription: 'Fast intraday momentum oscillator scanner for NIFTY ATM option swings.',
   },
   'BTST (3:15 PM)': {
     color: '#D97706',
     badgeBg: 'bg-amber-50 text-amber-800 border-amber-200',
     borderActive: 'border-amber-600 ring-2 ring-amber-500/20',
-    shortRule: '3:15 PM RSI(4)/WMA(21) direct cross (no H/L wait) · ATM+1 CE/PE · Overnight to 09:30 exit',
+    shortDescription: 'Closing-window overnight momentum scanner for NIFTY ATM options.',
   },
   'Keltner (50,1)': {
     color: '#059669',
     badgeBg: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     borderActive: 'border-emerald-600 ring-2 ring-emerald-500/20',
-    shortRule: 'KC(50,1) + Vol breakout · KC Mid SL · 1:2 Target with TSL',
+    shortDescription: 'Intraday volatility-channel breakout scanner with volume confirmation.',
   },
   'EMA+ST': {
     color: '#2563EB',
     badgeBg: 'bg-blue-50 text-blue-800 border-blue-200',
     borderActive: 'border-blue-600 ring-2 ring-blue-500/20',
-    shortRule: 'EMA 9/21 + Dual ST(21,1 & 14,2) · -20p SL · T1 +40p (TSL +20p) · T2 +80p',
+    shortDescription: 'Intraday moving-average & dual SuperTrend trend-following scanner.',
   },
 };
 
@@ -430,7 +430,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                     />
                     <span className="text-sm font-bold text-slate-900">{name}</span>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">{meta.shortRule}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{meta.shortDescription}</p>
                 </div>
                 <span
                   className={`px-2 py-0.5 text-[11px] font-mono font-bold rounded border shrink-0 ${

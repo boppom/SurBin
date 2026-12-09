@@ -6,7 +6,6 @@ import {
   calculateKeltnerOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
-  getKeltnerChecklist,
   scanKeltnerScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -67,10 +66,6 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
   const [copiedType, setCopiedType] = useState<'strike' | 'symbol' | null>(null);
 
   const scan = useMemo(() => scanKeltnerScanner(bars, config), [bars, config]);
-  const checklist = useMemo(
-    () => getKeltnerChecklist(scan.latestBar, scan, config),
-    [scan, config]
-  );
 
   const activeSide: 'CE' | 'PE' = scan.direction;
   const signalAtm = Math.round(scan.entrySpot / config.strikeStep) * config.strikeStep;
@@ -279,7 +274,7 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
               Keltner ({config.kcPeriod}, {config.kcMult}) Trading Day Timeline ({scan.dayPrefix})
             </h2>
             <p className="text-xs text-slate-500">
-              <span className="font-semibold text-blue-700">ARMED</span> = Closed outside KC + Vol (Wait High/Low break) · <span className="font-semibold text-emerald-700">ALERT</span> = Breakout Confirmed · SL = KC Middle · Target = 1:2
+              Intraday volatility-channel breakout timeline for NIFTY 15m candles.
             </p>
           </div>
           <button
@@ -739,75 +734,41 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
         )}
       </div>
 
-      {/* 4. Keltner (50,1) Logic Breakdown */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Keltner ({config.kcPeriod}, {config.kcMult}) + Volume Rule Checklist
-            </h2>
-            <p className="text-xs text-slate-500">
-              Close beyond Keltner({config.kcPeriod},{config.kcMult}) + Volume expansion + High/Low break · KC Middle Band SL · 1:2 Target
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onLogKeltnerAlert({
-                barClose: scan.entrySpot,
-                barTime: scan.signalTime,
-                dir: activeSide,
-                reason: scan.reason,
-                optionEntry: contract.estimatedPremium,
-                optionSlValue: kcRisk.optionSlValue,
-                optionTargetValue: kcRisk.optionTargetValue,
-                spotSl: scan.spotSl,
-                spotTarget: scan.spotTarget,
-                symbol: contract.symbol,
-                displayName: contract.displayName,
-                strike: contract.strike,
-                quantity: contract.quantity,
-                capitalRequired: contract.capitalRequired,
-              })
-            }
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <BellRing className="w-3.5 h-3.5" />
-            <span>Log KC Alert</span>
-          </button>
+      {/* 4. Keltner (50,1) Scanner Overview */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Keltner ({config.kcPeriod}, {config.kcMult}) + Volume Scanner
+          </h2>
+          <p className="text-xs text-slate-500">
+            Intraday volatility-channel breakout scanner with volume confirmation for NIFTY ATM options.
+          </p>
         </div>
-
-        <div className="divide-y divide-slate-100">
-          {checklist.map((item) => {
-            const stateLabel = item.bullish
-              ? 'BULL / CE'
-              : item.bearish
-                ? 'BEAR / PE'
-                : 'NEUTRAL';
-            const stateColor = item.bullish
-              ? 'text-emerald-700'
-              : item.bearish
-                ? 'text-red-700'
-                : 'text-slate-500';
-
-            return (
-              <div
-                key={item.label}
-                className="px-4 py-2.5 flex items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-900 truncate">{item.label}</p>
-                  <p className="text-xs font-mono tabular-nums text-slate-500 truncate">
-                    {item.valueText}
-                  </p>
-                </div>
-                <span className={`text-xs font-mono font-semibold shrink-0 ${stateColor}`}>
-                  {stateLabel}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onLogKeltnerAlert({
+              barClose: scan.entrySpot,
+              barTime: scan.signalTime,
+              dir: activeSide,
+              reason: scan.reason,
+              optionEntry: contract.estimatedPremium,
+              optionSlValue: kcRisk.optionSlValue,
+              optionTargetValue: kcRisk.optionTargetValue,
+              spotSl: scan.spotSl,
+              spotTarget: scan.spotTarget,
+              symbol: contract.symbol,
+              displayName: contract.displayName,
+              strike: contract.strike,
+              quantity: contract.quantity,
+              capitalRequired: contract.capitalRequired,
+            })
+          }
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <BellRing className="w-3.5 h-3.5" />
+          <span>Log KC Alert</span>
+        </button>
       </div>
     </div>
   );
