@@ -699,9 +699,16 @@ function calcRsi(values: number[], period: number): number[] {
     const gain = change > 0 ? change : 0;
     const loss = change < 0 ? -change : 0;
 
-    if (i <= p) {
-      avgGain = (avgGain * (i - 1) + gain) / i;
-      avgLoss = (avgLoss * (i - 1) + loss) / i;
+    if (i < p) {
+      avgGain += gain / p;
+      avgLoss += loss / p;
+      out.push(50);
+      continue;
+    }
+
+    if (i === p) {
+      avgGain += gain / p;
+      avgLoss += loss / p;
     } else {
       avgGain = (avgGain * (p - 1) + gain) / p;
       avgLoss = (avgLoss * (p - 1) + loss) / p;
@@ -711,7 +718,7 @@ function calcRsi(values: number[], period: number): number[] {
       out.push(avgGain === 0 ? 50 : 100);
     } else {
       const rs = avgGain / avgLoss;
-      out.push(Number((100 - 100 / (1 + rs)).toFixed(2)));
+      out.push(100 - 100 / (1 + rs));
     }
   }
   return out;

@@ -54,50 +54,64 @@ function formatIstLabel(epochSec: number): string {
   return `${prefix} ${get('hour')}:${get('minute')}`;
 }
 
-async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
-  const indexUrl =
-    'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=15m&range=5d';
-  const volProxyUrl =
-    'https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=15m&range=5d';
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+function getIstDateAndTime(epochSec: number): { dayKey: string; hhmm: string } {
+  const istParts = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(epochSec * 1000));
+  const get = (type: string) => istParts.find((p) => p.type === type)?.value ?? '';
+  return {
+    dayKey: `${get('year')}-${get('month')}-${get('day')}`,
+    hhmm: `${get('hour')}:${get('minute')}`,
   };
+}
 
-  const [idxResult, volResult] = await Promise.allSettled([
-    fetch(indexUrl, { headers, signal: AbortSignal.timeout(8000) }),
-    fetch(volProxyUrl, { headers, signal: AbortSignal.timeout(6000) }),
-  ]);
-
-  if (idxResult.status !== 'fulfilled' || !idxResult.value.ok) {
-    const status = idxResult.status === 'fulfilled' ? idxResult.value.status : 'timeout';
-    throw new Error(`Yahoo Finance returned ${status}`);
-  }
-
-  type YahooChartJson = {
-    chart?: {
-      result?: Array<{
-        timestamp?: number[];
-        indicators?: {
-          quote?: Array<{
-            open?: Array<number | null>;
-            high?: Array<number | null>;
-            low?: Array<number | null>;
-            close?: Array<number | null>;
-            volume?: Array<number | null>;
-          }>;
-        };
-      }>;
-    };
+type YahooChartJson = {
+  chart?: {
+    result?: Array<{
+      timestamp?: number[];
+      indicators?: {
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+          volume?: Array<number | null>;
+        }>;
+      };
+    }>;
   };
+};
 
+interface VolumeLookup {
+  volumeByLabel: Map<string, number>;
+  volumeByBucket: Map<number, number>;
+  latestVolBucket: number;
+  latestVolValue: number;
+}
+
+async function fetchNiftyBeesVolumeMap(): Promise<VolumeLookup> {
   const volumeByLabel = new Map<string, number>();
   const volumeByBucket = new Map<number, number>();
   let latestVolBucket = 0;
   let latestVolValue = 0;
 
-  if (volResult.status === 'fulfilled' && volResult.value.ok) {
-    try {
-      const volJson = (await volResult.value.json()) as YahooChartJson;
+  try {
+    const volProxyUrl =
+      'https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=15m&range=1mo';
+    const res = await fetch(volProxyUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (res.ok) {
+      const volJson = (await res.json()) as YahooChartJson;
       const vRes = volJson.chart?.result?.[0];
       const vTs = vRes?.timestamp ?? [];
       const vQuote = vRes?.indicators?.quote?.[0]?.volume ?? [];
@@ -114,12 +128,122 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
           }
         }
       }
-    } catch {
-      // Optional volume proxy
     }
+  } catch {
+    // Optional volume proxy
   }
 
-  const data = (await idxResult.value.json()) as YahooChartJson;
+  return { volumeByLabel, volumeByBucket, latestVolBucket, latestVolValue };
+}
+
+async function fetchGrowwNifty15m(volLookup: VolumeLookup): Promise<CandlePoint[]> {
+  const url =
+    'https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY/monthly?intervalInMinutes=15&minimal=false';
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) {
+    throw new Error(`Groww chart returned ${res.status}`);
+  }
+  const data = (await res.json()) as { candles?: Array<Array<number | null>> };
+  const rows = data.candles ?? [];
+  if (rows.length < 50) {
+    throw new Error('Insufficient NIFTY 15m candles in Groww feed');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const out: CandlePoint[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const rawTs = Number(row[0]);
+    const ts = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+    const o = row[1];
+    const h = row[2];
+    const l = row[3];
+    const c = row[4];
+    const rawV = row[5] ?? 0;
+    if (
+      !Number.isFinite(ts) ||
+      typeof o !== 'number' ||
+      typeof h !== 'number' ||
+      typeof l !== 'number' ||
+      typeof c !== 'number'
+    ) {
+      continue;
+    }
+
+    const { dayKey, hhmm } = getIstDateAndTime(ts);
+    const label = formatIstLabel(ts);
+    const bucket = Math.floor(ts / 900) * 900;
+    let mappedVol =
+      typeof rawV === 'number' && rawV > 0
+        ? Math.round(rawV)
+        : volLookup.volumeByBucket.get(bucket) ?? volLookup.volumeByLabel.get(label) ?? 0;
+
+    if (
+      mappedVol === 0 &&
+      i === rows.length - 1 &&
+      volLookup.latestVolValue > 0 &&
+      Math.abs(bucket - volLookup.latestVolBucket) <= 900
+    ) {
+      mappedVol = volLookup.latestVolValue;
+    }
+
+    // NSE prints a 15:30 post-close weighted adjustment candle; TradingView merges it into the 15:15–15:30 bar.
+    if (hhmm === '15:30' && out.length > 0) {
+      const prev = out[out.length - 1];
+      const prevMeta = typeof prev.ts === 'number' ? getIstDateAndTime(prev.ts) : null;
+      if (prevMeta && prevMeta.dayKey === dayKey && prevMeta.hhmm === '15:15') {
+        prev.high = Number(Math.max(prev.high, h).toFixed(2));
+        prev.low = Number(Math.min(prev.low, l).toFixed(2));
+        prev.close = Number(c.toFixed(2));
+        if (mappedVol > 0) prev.volume = prev.volume + mappedVol;
+        prev.isClosed = true;
+        continue;
+      }
+    }
+
+    out.push({
+      time: label,
+      open: Number(o.toFixed(2)),
+      high: Number(h.toFixed(2)),
+      low: Number(l.toFixed(2)),
+      close: Number(c.toFixed(2)),
+      volume: mappedVol,
+      ts,
+      isClosed: nowSec >= ts + 900,
+    });
+  }
+
+  for (let k = 0; k < out.length - 1; k++) {
+    out[k].isClosed = true;
+  }
+  return out;
+}
+
+async function fetchYahooNifty15m(volLookup?: VolumeLookup): Promise<CandlePoint[]> {
+  const indexUrl =
+    'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=15m&range=5d';
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+  };
+
+  const [idxRes, resolvedVol] = await Promise.all([
+    fetch(indexUrl, { headers, signal: AbortSignal.timeout(8000) }),
+    volLookup ? Promise.resolve(volLookup) : fetchNiftyBeesVolumeMap(),
+  ]);
+
+  if (!idxRes.ok) {
+    throw new Error(`Yahoo Finance returned ${idxRes.status}`);
+  }
+
+  const data = (await idxRes.json()) as YahooChartJson;
   const result = data.chart?.result?.[0];
   const timestamps = result?.timestamp ?? [];
   const quote = result?.indicators?.quote?.[0];
@@ -142,15 +266,15 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
     let mappedVol =
       rawV > 0
         ? Math.round(rawV)
-        : volumeByBucket.get(bucket) ?? volumeByLabel.get(label) ?? 0;
+        : resolvedVol.volumeByBucket.get(bucket) ?? resolvedVol.volumeByLabel.get(label) ?? 0;
 
     if (
       mappedVol === 0 &&
       i === timestamps.length - 1 &&
-      latestVolValue > 0 &&
-      Math.abs(bucket - latestVolBucket) <= 900
+      resolvedVol.latestVolValue > 0 &&
+      Math.abs(bucket - resolvedVol.latestVolBucket) <= 900
     ) {
-      mappedVol = latestVolValue;
+      mappedVol = resolvedVol.latestVolValue;
     }
 
     out.push({
@@ -168,6 +292,20 @@ async function fetchYahooNifty15m(): Promise<CandlePoint[]> {
     out[k].isClosed = true;
   }
   return out;
+}
+
+async function fetchNifty15mCandles(): Promise<{ candles: CandlePoint[]; spotSource: string }> {
+  const volLookup = await fetchNiftyBeesVolumeMap();
+  try {
+    const candles = await fetchGrowwNifty15m(volLookup);
+    if (candles.length >= 50) {
+      return { candles, spotSource: 'groww_nse_spot_15m' };
+    }
+  } catch {
+    // Fallback to Yahoo ^NSEI if Groww spot chart is unreachable
+  }
+  const candles = await fetchYahooNifty15m(volLookup);
+  return { candles, spotSource: 'yahoo_nsei_15m' };
 }
 
 interface GrowwOptionNode {
@@ -493,7 +631,7 @@ async function startServer() {
       .filter(Boolean);
 
     try {
-      const candles = await fetchYahooNifty15m();
+      const { candles, spotSource } = await fetchNifty15mCandles();
       const latestSpot = candles[candles.length - 1]?.close ?? 0;
       const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
       const oc = await fetchLiveOptionChain(
@@ -514,6 +652,7 @@ async function startServer() {
       res.json({
         ok: true,
         spot: latestSpot,
+        spotSource,
         atmStrike,
         optionLtp: oc.ltp,
         optionSource: oc.source,
@@ -606,17 +745,26 @@ async function startServer() {
         return rows;
       };
 
-      const [idx15Res, vol15Res, idx60Res, vol60Res] = await Promise.allSettled([
+      const emptyVolLookup: VolumeLookup = {
+        volumeByLabel: new Map(),
+        volumeByBucket: new Map(),
+        latestVolBucket: 0,
+        latestVolValue: 0,
+      };
+
+      const [idx15Res, vol15Res, idx60Res, vol60Res, growwTailRes] = await Promise.allSettled([
         fetchSeries('^NSEI', '15m', '60d'),
         fetchSeries('NIFTYBEES.NS', '15m', '60d'),
         fetchSeries('^NSEI', '60m', '1y'),
         fetchSeries('NIFTYBEES.NS', '60m', '1y'),
+        fetchGrowwNifty15m(emptyVolLookup),
       ]);
 
       const idx15 = idx15Res.status === 'fulfilled' ? idx15Res.value : [];
       const vol15 = vol15Res.status === 'fulfilled' ? vol15Res.value : [];
       const idx60 = idx60Res.status === 'fulfilled' ? idx60Res.value : [];
       const vol60 = vol60Res.status === 'fulfilled' ? vol60Res.value : [];
+      const growwTail = growwTailRes.status === 'fulfilled' ? growwTailRes.value : [];
 
       if (idx15.length === 0 && idx60.length === 0) {
         throw new Error('Unable to fetch 1-year NIFTY 50 history');
@@ -673,14 +821,54 @@ async function startServer() {
         }
       }
 
-      const real15Bars: CandlePoint[] = idx15.map((b) => ({
-        time: formatIstFull(b.ts).label,
-        open: Number(b.open.toFixed(2)),
-        high: Number(b.high.toFixed(2)),
-        low: Number(b.low.toFixed(2)),
-        close: Number(b.close.toFixed(2)),
-        volume: b.volume > 0 ? b.volume : vol15Map.get(Math.floor(b.ts / 900) * 900) ?? 150000,
-      }));
+      const growwByBucket = new Map<number, CandlePoint>();
+      for (const gb of growwTail) {
+        if (typeof gb.ts === 'number') {
+          growwByBucket.set(Math.floor(gb.ts / 900) * 900, gb);
+        }
+      }
+
+      const real15Bars: CandlePoint[] = idx15.map((b) => {
+        const bucket = Math.floor(b.ts / 900) * 900;
+        const gb = growwByBucket.get(bucket);
+        const vol = b.volume > 0 ? b.volume : vol15Map.get(bucket) ?? 150000;
+        if (gb) {
+          return {
+            time: formatIstFull(b.ts).label,
+            open: gb.open,
+            high: gb.high,
+            low: gb.low,
+            close: gb.close,
+            volume: vol,
+          };
+        }
+        return {
+          time: formatIstFull(b.ts).label,
+          open: Number(b.open.toFixed(2)),
+          high: Number(b.high.toFixed(2)),
+          low: Number(b.low.toFixed(2)),
+          close: Number(b.close.toFixed(2)),
+          volume: vol,
+        };
+      });
+
+      const lastYahooBucket =
+        idx15.length > 0 ? Math.floor(idx15[idx15.length - 1].ts / 900) * 900 : 0;
+      for (const gb of growwTail) {
+        if (typeof gb.ts === 'number') {
+          const bucket = Math.floor(gb.ts / 900) * 900;
+          if (bucket > lastYahooBucket) {
+            real15Bars.push({
+              time: formatIstFull(gb.ts).label,
+              open: gb.open,
+              high: gb.high,
+              low: gb.low,
+              close: gb.close,
+              volume: gb.volume > 0 ? gb.volume : vol15Map.get(bucket) ?? 150000,
+            });
+          }
+        }
+      }
 
       const combined = [...expandedBars, ...real15Bars];
       const fromDate = combined[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
