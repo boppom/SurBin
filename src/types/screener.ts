@@ -424,4 +424,34 @@ export interface MultiScannerBacktestSummary {
   reports: Record<ScannerBacktestName, ScannerSixMonthReport>;
 }
 
+export interface TrendTransitionEvent {
+  id: string;
+  candleTime: string;
+  spotClose: number;
+  fromRegime: SpotRegimeLabel;
+  toRegime: SpotRegimeLabel;
+  transitionLabel: string;
+  reasonSummary: string;
+}
+
+export type AlertSourceTag =
+  | 'TREND'
+  | 'EMA+ST'
+  | 'Keltner (50,1)'
+  | 'RSI(4)/WMA(21)'
+  | 'BTST (3:15 PM)';
+
+export interface AlertFeedItem {
+  id: string;
+  source: AlertSourceTag;
+  kind: 'trend_bull' | 'trend_bear' | 'trend_sideways' | 'armed' | 'entry';
+  direction: 'CE' | 'PE' | 'SIDEWAYS';
+  timestamp: string;
+  title: string;
+  detail: string;
+  strikeLabel?: string;
+  tabTarget?: 'screener' | 'keltner' | 'rsi_wma' | 'btst';
+}
+
+
 

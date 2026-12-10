@@ -1,20 +1,26 @@
 import React from 'react';
-import { ShieldAlert, ShieldCheck, TrendingDown, TrendingUp } from 'lucide-react';
-import { SpotRegimeAssessment } from '../types/screener';
+import { BellRing, ShieldAlert, ShieldCheck, TrendingDown, TrendingUp } from 'lucide-react';
+import { SpotRegimeAssessment, TrendTransitionEvent } from '../types/screener';
 
 interface MarketRegimeBannerProps {
   assessment: SpotRegimeAssessment;
   gateEnabled: boolean;
   onToggleGate: () => void;
+  trendTransitions?: TrendTransitionEvent[];
 }
 
 export const MarketRegimeBanner: React.FC<MarketRegimeBannerProps> = ({
   assessment,
   gateEnabled,
   onToggleGate,
+  trendTransitions = [],
 }) => {
   const isSideways = assessment.regime === 'SIDEWAYS_NO_TRADE';
   const isBull = assessment.regime === 'TRENDING_BULLISH';
+  const latestShift =
+    trendTransitions.length > 0
+      ? trendTransitions[trendTransitions.length - 1]
+      : null;
 
   const cardTone = isSideways
     ? 'bg-amber-50/90 border-amber-300'
@@ -99,6 +105,37 @@ export const MarketRegimeBanner: React.FC<MarketRegimeBannerProps> = ({
       >
         {assessment.reasonSummary}
       </p>
+
+      {latestShift && (
+        <div
+          className={`rounded-md border px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            latestShift.toRegime === 'TRENDING_BULLISH'
+              ? 'bg-emerald-100/80 border-emerald-400 text-emerald-950'
+              : latestShift.toRegime === 'TRENDING_BEARISH'
+                ? 'bg-red-100/80 border-red-400 text-red-950'
+                : 'bg-amber-100/90 border-amber-400 text-amber-950'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <BellRing className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-mono font-bold uppercase text-[11px]">
+              TREND CHANGE ALERT · {latestShift.transitionLabel}
+            </span>
+            <span className="font-mono tabular-nums text-[11px]">
+              @ {latestShift.candleTime} (Spot ₹{latestShift.spotClose.toFixed(2)})
+            </span>
+          </div>
+          {trendTransitions.length > 1 && (
+            <span className="text-[11px] font-mono text-slate-700">
+              Today Shifts ({trendTransitions.length}):{' '}
+              {trendTransitions
+                .slice(-3)
+                .map((t) => `${t.candleTime.replace('Today ', '')} ${t.transitionLabel}`)
+                .join(' · ')}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 5-Factor Live Regime Breakdown */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-[11px] font-mono tabular-nums">

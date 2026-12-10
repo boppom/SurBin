@@ -48,10 +48,13 @@ import { RsiWmaScannerView } from './components/RsiWmaScannerView';
 import { StrategyConfigPanel } from './components/StrategyConfigPanel';
 import { TodayTradesPnLCard } from './components/TodayTradesPnLCard';
 import {
+  AlertFeedItem,
   AlertOrder,
+  AlertSourceTag,
   Candle,
   PythonFileItem,
   ScannerBacktestName,
+  SpotRegimeLabel,
   StrategyConfig,
   TodayTradeEntry,
 } from './types/screener';
@@ -65,8 +68,10 @@ import {
   computeBars,
   computeOptionBars,
   DEFAULT_CONFIG,
+  detectTodayTrendTransitions,
   evaluateOptionRiskTs,
   formatFyersOptionSymbol,
+  formatRegimeShortLabel,
   generateNiftyDataset,
   generateOneYearFallbackCandles,
   getNseMarketStatus,
@@ -124,7 +129,34 @@ function getSharedAudioContext(): AudioContext | null {
   }
 }
 
-function playAlertChime(isBull: boolean, kind: 'alert' | 'entry' = 'alert') {
+export type AlertSoundChannel =
+  | 'TREND_BULLISH'
+  | 'TREND_BEARISH'
+  | 'TREND_SIDEWAYS'
+  | 'EMA_ST'
+  | 'KELTNER'
+  | 'RSI_WMA'
+  | 'BTST';
+
+function speakAlertTag(spokenText?: string) {
+  try {
+    if (!spokenText || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const utter = new SpeechSynthesisUtterance(spokenText);
+    utter.rate = 1.08;
+    utter.pitch = 1.0;
+    utter.volume = 1.0;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Ignore speech synthesis errors
+  }
+}
+
+function playAlertSound(
+  channel: AlertSoundChannel,
+  isBull: boolean,
+  kind: 'alert' | 'entry' = 'alert',
+  spokenText?: string
+) {
   try {
     const ctx = getSharedAudioContext();
     if (!ctx) return;
@@ -147,13 +179,17 @@ function playAlertChime(isBull: boolean, kind: 'alert' | 'entry' = 'alert') {
       peakGain: number,
       wave: OscillatorType,
       overtoneWave?: OscillatorType,
-      overtoneFreqMult = 1
+      overtoneFreqMult = 1,
+      endFreq?: number
     ) => {
       const t0 = ctx.currentTime + startOffset;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = wave;
       osc.frequency.setValueAtTime(freq, t0);
+      if (endFreq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + duration);
+      }
 
       gain.gain.setValueAtTime(0.001, t0);
       gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.015);
@@ -169,6 +205,12 @@ function playAlertChime(isBull: boolean, kind: 'alert' | 'entry' = 'alert') {
         const gain2 = ctx.createGain();
         osc2.type = overtoneWave;
         osc2.frequency.setValueAtTime(freq * overtoneFreqMult, t0);
+        if (endFreq) {
+          osc2.frequency.exponentialRampToValueAtTime(
+            Math.max(40, endFreq * overtoneFreqMult),
+            t0 + duration
+          );
+        }
         gain2.gain.setValueAtTime(0.001, t0);
         gain2.gain.linearRampToValueAtTime(peakGain * 0.45, t0 + 0.015);
         gain2.gain.exponentialRampToValueAtTime(0.001, t0 + duration);
@@ -179,17 +221,78 @@ function playAlertChime(isBull: boolean, kind: 'alert' | 'entry' = 'alert') {
       }
     };
 
-    if (kind === 'entry') {
-      // Loud 3-note action chime — unmistakably signals a confirmed trade ENTRY
-      const freqs = isBull ? [523.25, 659.25, 1046.5] : [783.99, 587.33, 392.0];
-      scheduleNote(freqs[0], 0.0, 0.14, 0.58, 'triangle', 'sine', 2);
-      scheduleNote(freqs[1], 0.12, 0.15, 0.62, 'triangle', 'sine', 2);
-      scheduleNote(freqs[2], 0.24, 0.42, 0.7, 'sawtooth', 'triangle', 1);
-    } else {
-      // Loud 2-pulse double ping — signals an ARMED / pre-entry ALERT
-      const freqs = isBull ? [880, 1174.66] : [659.25, 493.88];
-      scheduleNote(freqs[0], 0.0, 0.16, 0.46, 'triangle');
-      scheduleNote(freqs[1], 0.2, 0.24, 0.5, 'triangle');
+    if (channel === 'TREND_BULLISH') {
+      // Bright ascending 4-note chord swell -> Trending Bullish
+      [440, 554.37, 659.25, 880].forEach((f, idx) =>
+        scheduleNote(f, idx * 0.1, idx === 3 ? 0.45 : 0.16, 0.56, 'sine', 'triangle', 2)
+      );
+    } else if (channel === 'TREND_BEARISH') {
+      // Crisp descending 4-note cascade -> Trending Bearish
+      [659.25, 523.25, 440, 329.63].forEach((f, idx) =>
+        scheduleNote(f, idx * 0.1, idx === 3 ? 0.45 : 0.16, 0.56, 'triangle', 'sawtooth', 0.5)
+      );
+    } else if (channel === 'TREND_SIDEWAYS') {
+      // Flat neutral warning pulse -> Sideways
+      scheduleNote(466.16, 0.0, 0.14, 0.48, 'square', 'triangle', 1);
+      scheduleNote(466.16, 0.19, 0.14, 0.48, 'square', 'triangle', 1);
+      scheduleNote(440.0, 0.38, 0.28, 0.44, 'triangle');
+    } else if (channel === 'EMA_ST') {
+      // Harmonic Bell Dual-Chime (D5/A5/D6) -> EMA + SuperTrend Screener
+      if (kind === 'entry') {
+        const freqs = isBull ? [587.33, 880, 1174.66] : [880, 587.33, 440];
+        scheduleNote(freqs[0], 0.0, 0.16, 0.56, 'triangle', 'sine', 2);
+        scheduleNote(freqs[1], 0.13, 0.18, 0.6, 'triangle', 'sine', 2);
+        scheduleNote(freqs[2], 0.27, 0.42, 0.68, 'triangle', 'sine', 2);
+      } else {
+        const freqs = isBull ? [783.99, 1046.5] : [659.25, 493.88];
+        scheduleNote(freqs[0], 0.0, 0.15, 0.45, 'sine', 'triangle', 1);
+        scheduleNote(freqs[1], 0.18, 0.22, 0.48, 'sine', 'triangle', 1);
+      }
+    } else if (channel === 'KELTNER') {
+      // Staccato Sonar Radar Square Pips -> Keltner (50,1) Screener
+      if (kind === 'entry') {
+        const freqs = isBull
+          ? [783.99, 987.77, 1174.66, 1567.98]
+          : [987.77, 783.99, 587.33, 392.0];
+        freqs.forEach((f, idx) =>
+          scheduleNote(f, idx * 0.09, idx === 3 ? 0.26 : 0.08, 0.42, 'square', 'sine', 1)
+        );
+      } else {
+        const f = isBull ? 1046.5 : 523.25;
+        scheduleNote(f, 0.0, 0.09, 0.38, 'square');
+        scheduleNote(f, 0.14, 0.09, 0.42, 'square');
+      }
+    } else if (channel === 'RSI_WMA') {
+      // Bouncy Sawtooth Synth Sweep / Chirp -> RSI(4)/WMA(21) Screener
+      if (kind === 'entry') {
+        const freqs = isBull ? [523.25, 783.99, 1046.5] : [783.99, 523.25, 349.23];
+        scheduleNote(freqs[0], 0.0, 0.13, 0.52, 'sawtooth', 'triangle', 1);
+        scheduleNote(freqs[1], 0.12, 0.14, 0.56, 'sawtooth', 'triangle', 1);
+        scheduleNote(freqs[2], 0.24, 0.36, 0.64, 'sawtooth', 'triangle', 2);
+      } else {
+        const startF = isBull ? 620 : 880;
+        const endF = isBull ? 1040 : 480;
+        scheduleNote(startF, 0.0, 0.14, 0.44, 'sawtooth', undefined, 1, endF);
+        scheduleNote(startF, 0.19, 0.18, 0.48, 'sawtooth', undefined, 1, endF);
+      }
+    } else if (channel === 'BTST') {
+      // Closing-Bell Urgent Triple Strike -> BTST (3:15 PM) Screener
+      if (kind === 'entry') {
+        const freqs = isBull
+          ? [1318.51, 987.77, 1318.51, 1567.98]
+          : [987.77, 659.25, 987.77, 523.25];
+        freqs.forEach((f, idx) =>
+          scheduleNote(f, idx * 0.11, idx === 3 ? 0.45 : 0.12, 0.56, 'triangle', 'sawtooth', 1)
+        );
+      } else {
+        const freqs = isBull ? [1174.66, 1479.98] : [783.99, 587.33];
+        scheduleNote(freqs[0], 0.0, 0.16, 0.5, 'triangle', 'sine', 2);
+        scheduleNote(freqs[1], 0.18, 0.26, 0.54, 'triangle', 'sine', 2);
+      }
+    }
+
+    if (spokenText) {
+      setTimeout(() => speakAlertTag(spokenText), 420);
     }
   } catch {
     // Ignore audio restrictions
@@ -227,6 +330,9 @@ export default function App() {
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const marketStatus = useMemo(() => getNseMarketStatus(nowTick), [nowTick]);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [showSoundLab, setShowSoundLab] = useState(false);
+  const [showAlertLog, setShowAlertLog] = useState(false);
   const [isLiveAutoScan, setIsLiveAutoScan] = useState(true);
   const [copiedType, setCopiedType] = useState<'strike' | 'symbol' | null>(null);
 
@@ -255,6 +361,9 @@ export default function App() {
   const lastKcArmedKeyRef = useRef<string>('');
   const lastRsiArmedKeyRef = useRef<string>('');
   const lastBtstArmedKeyRef = useRef<string>('');
+  const lastTrendRegimeRef = useRef<SpotRegimeLabel | ''>('');
+  const lastTrendTransitionIdRef = useRef<string>('');
+  const [alertFeed, setAlertFeed] = useState<AlertFeedItem[]>([]);
 
   const [armedAlert, setArmedAlert] = useState<{
     scannerName: 'Keltner (50,1)' | 'RSI(4)/WMA(21)' | 'BTST (3:15 PM)';
@@ -303,6 +412,10 @@ export default function App() {
   const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
   const latestBar = computedBars[computedBars.length - 1];
   const spotRegime = useMemo(() => classifySpotMarketRegime(computedBars), [computedBars]);
+  const todayTrendTransitions = useMemo(
+    () => detectTodayTrendTransitions(computedBars),
+    [computedBars]
+  );
   const todayScan = useMemo(
     () => scanDayFromFirstCandle(candles, config),
     [candles, config]
@@ -1246,36 +1359,156 @@ export default function App() {
       };
       syncAllScannerJournals();
 
-      // 2. Emit NEW alert ONLY for the currently selected scanner (never mix scanners)
+      const liveRegime = classifySpotMarketRegime(liveComputed);
+      const liveTransitions = detectTodayTrendTransitions(liveComputed);
+      const latestShift =
+        liveTransitions.length > 0 ? liveTransitions[liveTransitions.length - 1] : null;
+      const newFeedItems: AlertFeedItem[] = [];
+      const pushFeedItem = (item: AlertFeedItem) => {
+        newFeedItems.push(item);
+      };
+
+      // 2. Detect ANY Trend Change (Sideways <-> Trending Bullish <-> Trending Bearish)
+      if (options?.initialLoad && lastTrendRegimeRef.current === '') {
+        lastTrendRegimeRef.current = liveRegime.regime;
+        if (latestShift) {
+          lastTrendTransitionIdRef.current = latestShift.id;
+        }
+        if (liveTransitions.length > 0) {
+          const seededTrends: AlertFeedItem[] = liveTransitions
+            .slice()
+            .reverse()
+            .slice(0, 5)
+            .map((t) => ({
+              id: t.id,
+              source: 'TREND',
+              kind:
+                t.toRegime === 'TRENDING_BULLISH'
+                  ? 'trend_bull'
+                  : t.toRegime === 'TRENDING_BEARISH'
+                    ? 'trend_bear'
+                    : 'trend_sideways',
+              direction:
+                t.toRegime === 'TRENDING_BULLISH'
+                  ? 'CE'
+                  : t.toRegime === 'TRENDING_BEARISH'
+                    ? 'PE'
+                    : 'SIDEWAYS',
+              timestamp: t.candleTime,
+              title: `TREND CHANGE · ${t.transitionLabel}`,
+              detail: `Spot ₹${t.spotClose.toFixed(2)} · ${t.reasonSummary}`,
+              tabTarget: 'screener',
+            }));
+          setAlertFeed((prev) => {
+            const existingIds = new Set(prev.map((p) => p.id));
+            return [...seededTrends.filter((s) => !existingIds.has(s.id)), ...prev].slice(0, 20);
+          });
+        }
+      } else {
+        const prevRegime = lastTrendRegimeRef.current || liveRegime.regime;
+        const regimeChanged =
+          lastTrendRegimeRef.current !== '' && liveRegime.regime !== lastTrendRegimeRef.current;
+        const newTransitionRecorded =
+          latestShift !== null && latestShift.id !== lastTrendTransitionIdRef.current;
+
+        if (regimeChanged || newTransitionRecorded) {
+          const fromReg = regimeChanged
+            ? (prevRegime as SpotRegimeLabel)
+            : latestShift!.fromRegime;
+          const toReg = regimeChanged ? liveRegime.regime : latestShift!.toRegime;
+          const transitionLabel = `${formatRegimeShortLabel(fromReg)} → ${formatRegimeShortLabel(toReg)}`;
+          const tsLabel = regimeChanged ? currBar.time : latestShift!.candleTime;
+          const spotPx = regimeChanged ? currBar.close : latestShift!.spotClose;
+          const tId =
+            latestShift && !regimeChanged
+              ? latestShift.id
+              : `TREND|${tsLabel}|${fromReg}->${toReg}`;
+
+          lastTrendRegimeRef.current = toReg;
+          if (latestShift) lastTrendTransitionIdRef.current = latestShift.id;
+
+          const trendChannel: AlertSoundChannel =
+            toReg === 'TRENDING_BULLISH'
+              ? 'TREND_BULLISH'
+              : toReg === 'TRENDING_BEARISH'
+                ? 'TREND_BEARISH'
+                : 'TREND_SIDEWAYS';
+          const spoken = voiceEnabled
+            ? `Trend alert: changed from ${formatRegimeShortLabel(fromReg).toLowerCase()} to ${formatRegimeShortLabel(toReg).toLowerCase()}`
+            : undefined;
+
+          pushFeedItem({
+            id: tId,
+            source: 'TREND',
+            kind:
+              toReg === 'TRENDING_BULLISH'
+                ? 'trend_bull'
+                : toReg === 'TRENDING_BEARISH'
+                  ? 'trend_bear'
+                  : 'trend_sideways',
+            direction:
+              toReg === 'TRENDING_BULLISH'
+                ? 'CE'
+                : toReg === 'TRENDING_BEARISH'
+                  ? 'PE'
+                  : 'SIDEWAYS',
+            timestamp: tsLabel,
+            title: `TREND CHANGE · ${transitionLabel}`,
+            detail: `Spot ₹${spotPx.toFixed(2)} · ${liveRegime.reasonSummary}`,
+            tabTarget: 'screener',
+          });
+
+          if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(trendChannel, toReg === 'TRENDING_BULLISH', 'entry', spoken);
+          }
+        } else {
+          lastTrendRegimeRef.current = liveRegime.regime;
+        }
+      }
+
+      // 3. Evaluate EMA+ST Screener across tabs (bell dual-chime)
       if (activeTab === 'screener') {
         setArmedAlert(null);
-        const liveRegime = classifySpotMarketRegime(liveComputed);
-        const regimeAllowsEma =
-          !regimeGateEnabled ||
-          (verdict.status === 'BUY_CE' && liveRegime.regime === 'TRENDING_BULLISH') ||
-          (verdict.status === 'BUY_PE' && liveRegime.regime === 'TRENDING_BEARISH');
+      }
+      const regimeAllowsEma =
+        !regimeGateEnabled ||
+        (verdict.status === 'BUY_CE' && liveRegime.regime === 'TRENDING_BULLISH') ||
+        (verdict.status === 'BUY_PE' && liveRegime.regime === 'TRENDING_BEARISH');
 
-        if (
-          (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') &&
-          verdict.entryCandleClosed &&
-          verdict.signalBar.isClosed !== false &&
-          regimeAllowsEma
-        ) {
-          const emaSignalKey = `EMA|${verdict.signalTime}|${verdict.direction}`;
-          if (emaSignalKey !== lastEmaSignalKeyRef.current) {
-            lastEmaSignalKeyRef.current = emaSignalKey;
-            const sigAtm =
-              Math.round(verdict.signalSpot / config.strikeStep) * config.strikeStep;
-            const sigStrike =
-              verdict.direction === 'CE'
-                ? sigAtm + config.strikeOffset * config.strikeStep
-                : sigAtm - config.strikeOffset * config.strikeStep;
-            const sigQuote = nextChains[expIdx]?.[sigStrike];
-            const sigLtp =
-              verdict.direction === 'CE'
-                ? sigQuote?.ceLtp ?? null
-                : sigQuote?.peLtp ?? null;
+      if (
+        (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') &&
+        verdict.entryCandleClosed &&
+        verdict.signalBar.isClosed !== false &&
+        regimeAllowsEma
+      ) {
+        const emaSignalKey = `EMA|${verdict.signalTime}|${verdict.direction}`;
+        if (emaSignalKey !== lastEmaSignalKeyRef.current) {
+          lastEmaSignalKeyRef.current = emaSignalKey;
+          const sigAtm =
+            Math.round(verdict.signalSpot / config.strikeStep) * config.strikeStep;
+          const sigStrike =
+            verdict.direction === 'CE'
+              ? sigAtm + config.strikeOffset * config.strikeStep
+              : sigAtm - config.strikeOffset * config.strikeStep;
+          const sigQuote = nextChains[expIdx]?.[sigStrike];
+          const sigLtp =
+            verdict.direction === 'CE'
+              ? sigQuote?.ceLtp ?? null
+              : sigQuote?.peLtp ?? null;
 
+          pushFeedItem({
+            id: emaSignalKey,
+            source: 'EMA+ST',
+            kind: 'entry',
+            direction: verdict.direction,
+            timestamp: verdict.signalTime,
+            title: `EMA+ST ENTRY · BUY ${sigStrike} ${verdict.direction}`,
+            detail: `${liveRegime.regime} | ${verdict.reason}`,
+            strikeLabel: `NIFTY ${sigStrike} ${verdict.direction}`,
+            tabTarget: 'screener',
+          });
+
+          if (activeTab === 'screener') {
             triggerAlertOrder(
               verdict.signalSpot,
               verdict.signalTime,
@@ -1285,35 +1518,43 @@ export default function App() {
               { playChime: !options?.initialLoad },
               nextExpiries[expIdx]
             );
+          } else if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(
+              'EMA_ST',
+              verdict.direction === 'CE',
+              'entry',
+              voiceEnabled ? `EMA SuperTrend entry ${verdict.direction}` : undefined
+            );
           }
         }
       }
 
-      // 3. Emit ARMED & TRIGGERED alerts ONLY when Keltner (50,1) scanner is selected
-      if (activeTab === 'keltner') {
-        if (kcLive.status === 'ARMED' && kcLive.setupTriggerLevel !== null) {
-          const kcAtm =
-            Math.round(kcLive.entrySpot / config.strikeStep) * config.strikeStep;
-          const kcStrk =
-            kcLive.direction === 'CE'
-              ? kcAtm + config.strikeOffset * config.strikeStep
-              : kcAtm - config.strikeOffset * config.strikeStep;
-          const kcQ = nextChains[expIdx]?.[kcStrk];
-          const kcLtpVal =
-            kcLive.direction === 'CE' ? kcQ?.ceLtp ?? null : kcQ?.peLtp ?? null;
-          const kcCon = formatFyersOptionSymbol(
-            kcLive.entrySpot,
-            kcLive.direction,
-            config.strikeStep,
-            config.strikeOffset,
-            config.lotSize,
-            config.lots,
-            config.estimatedAtmPremium,
-            kcLtpVal,
-            expIdx,
-            config.impliedVolatility,
-            nextExpiries[expIdx]
-          );
+      // 4. Evaluate Keltner (50,1) Screener across tabs (radar sonar pips)
+      const kcAtm =
+        Math.round(kcLive.entrySpot / config.strikeStep) * config.strikeStep;
+      const kcStrk =
+        kcLive.direction === 'CE'
+          ? kcAtm + config.strikeOffset * config.strikeStep
+          : kcAtm - config.strikeOffset * config.strikeStep;
+      const kcQ = nextChains[expIdx]?.[kcStrk];
+      const kcLtpVal =
+        kcLive.direction === 'CE' ? kcQ?.ceLtp ?? null : kcQ?.peLtp ?? null;
+      const kcCon = formatFyersOptionSymbol(
+        kcLive.entrySpot,
+        kcLive.direction,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        kcLtpVal,
+        expIdx,
+        config.impliedVolatility,
+        nextExpiries[expIdx]
+      );
+
+      if (kcLive.status === 'ARMED' && kcLive.setupTriggerLevel !== null) {
+        if (activeTab === 'keltner') {
           const kcRsk = calculateKeltnerOptionRisk({
             optionEntry: kcCon.estimatedPremium,
             entrySpot: kcLive.entrySpot,
@@ -1333,53 +1574,86 @@ export default function App() {
             optionTarget: kcRsk.optionTargetValue,
             capitalRequired: kcCon.capitalRequired,
           });
-          const armedKey = `KC-ARMED|${kcLive.signalTime}|${kcLive.direction}`;
-          if (armedKey !== lastKcArmedKeyRef.current) {
-            lastKcArmedKeyRef.current = armedKey;
-            if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(kcLive.direction === 'CE', 'alert');
-            }
-          }
-        } else {
-          setArmedAlert(null);
         }
+        const armedKey = `KC-ARMED|${kcLive.signalTime}|${kcLive.direction}`;
+        if (armedKey !== lastKcArmedKeyRef.current) {
+          lastKcArmedKeyRef.current = armedKey;
+          pushFeedItem({
+            id: armedKey,
+            source: 'Keltner (50,1)',
+            kind: 'armed',
+            direction: kcLive.direction,
+            timestamp: kcLive.signalTime,
+            title: `KELTNER ARMED ${kcLive.direction} · ${kcCon.displayName}`,
+            detail: kcLive.reason,
+            strikeLabel: kcCon.displayName,
+            tabTarget: 'keltner',
+          });
+          if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(
+              'KELTNER',
+              kcLive.direction === 'CE',
+              'alert',
+              voiceEnabled ? `Keltner armed ${kcLive.direction}` : undefined
+            );
+          }
+        }
+      } else if (activeTab === 'keltner') {
+        setArmedAlert(null);
+      }
 
-        if (kcLive.status === 'TRIGGERED') {
-          const kcSignalKey = `KC|${kcLive.signalTime}|${kcLive.direction}`;
-          if (kcSignalKey !== lastKcSignalKeyRef.current) {
-            lastKcSignalKeyRef.current = kcSignalKey;
-            if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(kcLive.direction === 'CE', 'entry');
-            }
+      if (kcLive.status === 'TRIGGERED') {
+        const kcSignalKey = `KC|${kcLive.signalTime}|${kcLive.direction}`;
+        if (kcSignalKey !== lastKcSignalKeyRef.current) {
+          lastKcSignalKeyRef.current = kcSignalKey;
+          pushFeedItem({
+            id: kcSignalKey,
+            source: 'Keltner (50,1)',
+            kind: 'entry',
+            direction: kcLive.direction,
+            timestamp: kcLive.signalTime,
+            title: `KELTNER ENTRY · BUY ${kcCon.displayName}`,
+            detail: kcLive.reason,
+            strikeLabel: kcCon.displayName,
+            tabTarget: 'keltner',
+          });
+          if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(
+              'KELTNER',
+              kcLive.direction === 'CE',
+              'entry',
+              voiceEnabled ? `Keltner entry ${kcLive.direction}` : undefined
+            );
           }
         }
       }
 
-      // 4. Emit ARMED & TRIGGERED alerts ONLY when RSI(4)+WMA(21) scanner is selected
-      if (activeTab === 'rsi_wma') {
-        if (rsiLive.status === 'ARMED' && rsiLive.setupTriggerLevel !== null) {
-          const rsiAtm =
-            Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
-          const rsiStrk =
-            rsiLive.direction === 'CE'
-              ? rsiAtm + config.strikeOffset * config.strikeStep
-              : rsiAtm - config.strikeOffset * config.strikeStep;
-          const rsiQ = nextChains[expIdx]?.[rsiStrk];
-          const rsiLtpVal =
-            rsiLive.direction === 'CE' ? rsiQ?.ceLtp ?? null : rsiQ?.peLtp ?? null;
-          const rsiCon = formatFyersOptionSymbol(
-            rsiLive.entrySpot,
-            rsiLive.direction,
-            config.strikeStep,
-            config.strikeOffset,
-            config.lotSize,
-            config.lots,
-            config.estimatedAtmPremium,
-            rsiLtpVal,
-            expIdx,
-            config.impliedVolatility,
-            nextExpiries[expIdx]
-          );
+      // 5. Evaluate RSI(4)+WMA(21) Screener across tabs (sawtooth synth chirp)
+      const rsiAtm =
+        Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
+      const rsiStrk =
+        rsiLive.direction === 'CE'
+          ? rsiAtm + config.strikeOffset * config.strikeStep
+          : rsiAtm - config.strikeOffset * config.strikeStep;
+      const rsiQ = nextChains[expIdx]?.[rsiStrk];
+      const rsiLtpVal =
+        rsiLive.direction === 'CE' ? rsiQ?.ceLtp ?? null : rsiQ?.peLtp ?? null;
+      const rsiCon = formatFyersOptionSymbol(
+        rsiLive.entrySpot,
+        rsiLive.direction,
+        config.strikeStep,
+        config.strikeOffset,
+        config.lotSize,
+        config.lots,
+        config.estimatedAtmPremium,
+        rsiLtpVal,
+        expIdx,
+        config.impliedVolatility,
+        nextExpiries[expIdx]
+      );
+
+      if (rsiLive.status === 'ARMED' && rsiLive.setupTriggerLevel !== null) {
+        if (activeTab === 'rsi_wma') {
           const rsiRsk = calculateRsiWmaOptionRisk({
             optionEntry: rsiCon.estimatedPremium,
             entrySpot: rsiLive.entrySpot,
@@ -1399,29 +1673,61 @@ export default function App() {
             optionTarget: rsiRsk.optionTargetValue,
             capitalRequired: rsiCon.capitalRequired,
           });
-          const armedKey = `RSI-ARMED|${rsiLive.signalTime}|${rsiLive.direction}`;
-          if (armedKey !== lastRsiArmedKeyRef.current) {
-            lastRsiArmedKeyRef.current = armedKey;
-            if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(rsiLive.direction === 'CE', 'alert');
-            }
-          }
-        } else {
-          setArmedAlert(null);
         }
+        const armedKey = `RSI-ARMED|${rsiLive.signalTime}|${rsiLive.direction}`;
+        if (armedKey !== lastRsiArmedKeyRef.current) {
+          lastRsiArmedKeyRef.current = armedKey;
+          pushFeedItem({
+            id: armedKey,
+            source: 'RSI(4)/WMA(21)',
+            kind: 'armed',
+            direction: rsiLive.direction,
+            timestamp: rsiLive.signalTime,
+            title: `RSI/WMA ARMED ${rsiLive.direction} · ${rsiCon.displayName}`,
+            detail: rsiLive.reason,
+            strikeLabel: rsiCon.displayName,
+            tabTarget: 'rsi_wma',
+          });
+          if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(
+              'RSI_WMA',
+              rsiLive.direction === 'CE',
+              'alert',
+              voiceEnabled ? `RSI WMA armed ${rsiLive.direction}` : undefined
+            );
+          }
+        }
+      } else if (activeTab === 'rsi_wma') {
+        setArmedAlert(null);
+      }
 
-        if (rsiLive.status === 'TRIGGERED') {
-          const rsiSignalKey = `RSI|${rsiLive.signalTime}|${rsiLive.direction}`;
-          if (rsiSignalKey !== lastRsiSignalKeyRef.current) {
-            lastRsiSignalKeyRef.current = rsiSignalKey;
-            if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(rsiLive.direction === 'CE', 'entry');
-            }
+      if (rsiLive.status === 'TRIGGERED') {
+        const rsiSignalKey = `RSI|${rsiLive.signalTime}|${rsiLive.direction}`;
+        if (rsiSignalKey !== lastRsiSignalKeyRef.current) {
+          lastRsiSignalKeyRef.current = rsiSignalKey;
+          pushFeedItem({
+            id: rsiSignalKey,
+            source: 'RSI(4)/WMA(21)',
+            kind: 'entry',
+            direction: rsiLive.direction,
+            timestamp: rsiLive.signalTime,
+            title: `RSI/WMA ENTRY · BUY ${rsiCon.displayName}`,
+            detail: rsiLive.reason,
+            strikeLabel: rsiCon.displayName,
+            tabTarget: 'rsi_wma',
+          });
+          if (soundEnabled && !options?.initialLoad) {
+            playAlertSound(
+              'RSI_WMA',
+              rsiLive.direction === 'CE',
+              'entry',
+              voiceEnabled ? `RSI WMA entry ${rsiLive.direction}` : undefined
+            );
           }
         }
       }
 
-      // 5. Emit BTST (3:15 PM) ATM RSI(>70 CE / <30 PE) alerts (chime across tabs + full banner when BTST active)
+      // 6. Emit BTST (3:15 PM) ATM RSI(>70 CE / <30 PE) alerts (closing-bell strike)
       if (btstLive.status === 'ARMED' || btstLive.status === 'TRIGGERED') {
         const btstAtm =
           Math.round(btstLive.entrySpot / config.strikeStep) * config.strikeStep;
@@ -1471,8 +1777,24 @@ export default function App() {
           const armedKey = `BTST-ARMED|${btstLive.signalTime}|${btstLive.direction}`;
           if (armedKey !== lastBtstArmedKeyRef.current) {
             lastBtstArmedKeyRef.current = armedKey;
+            pushFeedItem({
+              id: armedKey,
+              source: 'BTST (3:15 PM)',
+              kind: 'armed',
+              direction: btstLive.direction,
+              timestamp: btstLive.signalTime,
+              title: `BTST PRE-ALERT · ${btstCon.displayName}`,
+              detail: btstLive.reason,
+              strikeLabel: btstCon.displayName,
+              tabTarget: 'btst',
+            });
             if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(btstLive.direction === 'CE', 'alert');
+              playAlertSound(
+                'BTST',
+                btstLive.direction === 'CE',
+                'alert',
+                voiceEnabled ? `BTST pre-alert ${btstLive.direction}` : undefined
+              );
             }
           }
         }
@@ -1508,13 +1830,41 @@ export default function App() {
               logicReason: btstLive.reason,
             };
             setLiveAlert(btstOrder);
+            pushFeedItem({
+              id: btstSignalKey,
+              source: 'BTST (3:15 PM)',
+              kind: 'entry',
+              direction: btstLive.direction,
+              timestamp: btstLive.signalTime,
+              title: `BTST 3:15 PM ENTRY · BUY ${btstCon.displayName}`,
+              detail: btstLive.reason,
+              strikeLabel: btstCon.displayName,
+              tabTarget: 'btst',
+            });
             if (soundEnabled && !options?.initialLoad) {
-              playAlertChime(btstLive.direction === 'CE', 'entry');
+              playAlertSound(
+                'BTST',
+                btstLive.direction === 'CE',
+                'entry',
+                voiceEnabled ? `BTST 3:15 PM entry ${btstLive.direction}` : undefined
+              );
             }
           }
         }
       } else if (activeTab === 'btst') {
         setArmedAlert(null);
+      }
+
+      if (newFeedItems.length > 0) {
+        setAlertFeed((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const uniqueNew = newFeedItems
+            .slice()
+            .reverse()
+            .filter((item) => !existingIds.has(item.id));
+          if (uniqueNew.length === 0) return prev;
+          return [...uniqueNew, ...prev].slice(0, 20);
+        });
       }
     } catch (err) {
       if (!options?.silent) {
@@ -1827,13 +2177,21 @@ export default function App() {
     };
 
     setLiveAlert(newOrder);
-    if (soundEnabled && opts?.playChime !== false) playAlertChime(dir === 'CE', 'entry');
+    if (soundEnabled && opts?.playChime !== false) {
+      playAlertSound(
+        'EMA_ST',
+        dir === 'CE',
+        'entry',
+        voiceEnabled ? `EMA SuperTrend entry ${dir}` : undefined
+      );
+    }
     setJournal((prev) => [newOrder, ...prev].slice(0, 40));
   };
 
   const handleResetSimulation = () => {
     setSyncNotice(null);
     setArmedAlert(null);
+    setAlertFeed([]);
     lastEmaSignalKeyRef.current = '';
     lastKcSignalKeyRef.current = '';
     lastRsiSignalKeyRef.current = '';
@@ -1841,6 +2199,8 @@ export default function App() {
     lastKcArmedKeyRef.current = '';
     lastRsiArmedKeyRef.current = '';
     lastBtstArmedKeyRef.current = '';
+    lastTrendRegimeRef.current = '';
+    lastTrendTransitionIdRef.current = '';
     void handleSyncLiveMarket(config.expiryWeekOffset);
   };
 
@@ -2207,7 +2567,7 @@ export default function App() {
                         ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
                         : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
                     }`}
-                    title="Toggle loud alert & entry audio"
+                    title="Toggle loud per-screener & trend-change audio alerts"
                   >
                     {soundEnabled ? (
                       <Volume2 className="w-3 h-3 text-blue-700" />
@@ -2218,28 +2578,269 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => playAlertChime(true, 'alert')}
-                    className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                    title="Preview Armed / Alert sound (2-pulse ping)"
+                    onClick={() => setVoiceEnabled((v) => !v)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      voiceEnabled
+                        ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                    title="Speak which trend or screener fired the alert"
                   >
-                    Test Alert
+                    {voiceEnabled ? 'Voice ON' : 'Voice OFF'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => playAlertChime(true, 'entry')}
-                    className="px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                    title="Preview Confirmed Entry sound (3-note chime)"
+                    onClick={() => setShowSoundLab((v) => !v)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      showSoundLab
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                    title="Test distinct sounds for each trend shift and screener"
                   >
-                    Test Entry
+                    Test Alert Sounds
                   </button>
+                  {alertFeed.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAlertLog((v) => !v)}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        showAlertLog
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                      }`}
+                    >
+                      Alerts ({alertFeed.length})
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {showSoundLab && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-700 mr-1">
+                    Preview Distinct Sounds:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'TREND_BULLISH',
+                        true,
+                        'entry',
+                        voiceEnabled ? 'Trend alert: shifted to trending bullish' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    Trend → Bullish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'TREND_BEARISH',
+                        false,
+                        'entry',
+                        voiceEnabled ? 'Trend alert: shifted to trending bearish' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-red-50 text-red-800 border border-red-200 hover:bg-red-100 cursor-pointer"
+                  >
+                    Trend → Bearish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'TREND_SIDEWAYS',
+                        false,
+                        'alert',
+                        voiceEnabled ? 'Trend alert: shifted to sideways' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Trend → Sideways
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'EMA_ST',
+                        true,
+                        'entry',
+                        voiceEnabled ? 'EMA SuperTrend entry CE' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-white text-slate-800 border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                  >
+                    EMA+ST (Bell)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'KELTNER',
+                        true,
+                        'entry',
+                        voiceEnabled ? 'Keltner entry CE' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-white text-blue-800 border border-blue-200 hover:bg-blue-50 cursor-pointer"
+                  >
+                    Keltner (Sonar)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'RSI_WMA',
+                        false,
+                        'alert',
+                        voiceEnabled ? 'RSI WMA armed PE' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-white text-violet-800 border border-violet-200 hover:bg-violet-50 cursor-pointer"
+                  >
+                    RSI/WMA (Synth Chirp)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'BTST',
+                        true,
+                        'entry',
+                        voiceEnabled ? 'BTST 3:15 PM entry CE' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-white text-amber-800 border border-amber-200 hover:bg-amber-50 cursor-pointer"
+                  >
+                    BTST 3:15 (Closing Bell)
+                  </button>
+                </div>
+              )}
+
+              {showAlertLog && alertFeed.length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2.5 space-y-1.5 max-h-52 overflow-y-auto">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 pb-1 border-b border-slate-200">
+                    <span>Live Trend &amp; Multi-Screener Alert Feed</span>
+                    <button
+                      type="button"
+                      onClick={() => setAlertFeed([])}
+                      className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {alertFeed.map((item) => {
+                    const sourceColors: Record<AlertSourceTag, string> = {
+                      TREND:
+                        item.kind === 'trend_bull'
+                          ? 'bg-emerald-700 text-white'
+                          : item.kind === 'trend_bear'
+                            ? 'bg-red-700 text-white'
+                            : 'bg-amber-700 text-white',
+                      'EMA+ST': 'bg-slate-800 text-white',
+                      'Keltner (50,1)': 'bg-blue-700 text-white',
+                      'RSI(4)/WMA(21)': 'bg-violet-700 text-white',
+                      'BTST (3:15 PM)': 'bg-amber-800 text-white',
+                    };
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] whitespace-nowrap ${sourceColors[item.source]}`}
+                          >
+                            {item.source}
+                          </span>
+                          <span className="font-mono text-slate-500 whitespace-nowrap">
+                            {item.timestamp}
+                          </span>
+                          <span className="font-semibold text-slate-900">{item.title}</span>
+                          <span className="text-slate-600 truncate max-w-md">{item.detail}</span>
+                        </div>
+                        {item.tabTarget && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab(item.tabTarget!)}
+                            className="px-2 py-0.5 text-[10px] font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer whitespace-nowrap"
+                          >
+                            View Screener
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <MarketRegimeBanner
                 assessment={spotRegime}
                 gateEnabled={regimeGateEnabled}
                 onToggleGate={() => setRegimeGateEnabled((v) => !v)}
+                trendTransitions={todayTrendTransitions}
               />
+
+              {alertFeed.length > 0 && (() => {
+                const topAlert = alertFeed[0];
+                const sourceColors: Record<AlertSourceTag, string> = {
+                  TREND:
+                    topAlert.kind === 'trend_bull'
+                      ? 'bg-emerald-700 text-white'
+                      : topAlert.kind === 'trend_bear'
+                        ? 'bg-red-700 text-white'
+                        : 'bg-amber-700 text-white',
+                  'EMA+ST': 'bg-slate-900 text-white',
+                  'Keltner (50,1)': 'bg-blue-700 text-white',
+                  'RSI(4)/WMA(21)': 'bg-violet-700 text-white',
+                  'BTST (3:15 PM)': 'bg-amber-800 text-white',
+                };
+                return (
+                  <div className="rounded-lg border border-slate-300 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <BellRing className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+                      <span className="text-[11px] font-semibold text-slate-500 uppercase">
+                        Latest Alert:
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] whitespace-nowrap ${sourceColors[topAlert.source]}`}
+                      >
+                        {topAlert.source}
+                      </span>
+                      <span className="font-bold text-slate-900">{topAlert.title}</span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        ({topAlert.timestamp})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {topAlert.tabTarget && topAlert.tabTarget !== activeTab && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab(topAlert.tabTarget!)}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer whitespace-nowrap"
+                        >
+                          Open {topAlert.source}
+                        </button>
+                      )}
+                      {alertFeed.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAlertLog((v) => !v)}
+                          className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer whitespace-nowrap"
+                        >
+                          {showAlertLog ? 'Hide History' : `All (${alertFeed.length})`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {activeTab === 'screener' ? (
                 (() => {
@@ -3181,7 +3782,14 @@ export default function App() {
                   status: 'KC_OPEN_ALERT',
                   logicReason: params.reason,
                 };
-                if (soundEnabled) playAlertChime(params.dir === 'CE', 'entry');
+                if (soundEnabled) {
+                  playAlertSound(
+                    'KELTNER',
+                    params.dir === 'CE',
+                    'entry',
+                    voiceEnabled ? `Keltner entry ${params.dir}` : undefined
+                  );
+                }
                 setJournal((prev) => [newOrder, ...prev].slice(0, 80));
                 setJournalTab('Keltner (50,1)');
                 setActiveTab('journal');
@@ -3237,7 +3845,14 @@ export default function App() {
                   status: 'RSI_OPEN_ALERT',
                   logicReason: params.reason,
                 };
-                if (soundEnabled) playAlertChime(params.dir === 'CE', 'entry');
+                if (soundEnabled) {
+                  playAlertSound(
+                    'RSI_WMA',
+                    params.dir === 'CE',
+                    'entry',
+                    voiceEnabled ? `RSI WMA entry ${params.dir}` : undefined
+                  );
+                }
                 setJournal((prev) => [newOrder, ...prev].slice(0, 80));
                 setJournalTab('RSI(4)/WMA(21)');
                 setActiveTab('journal');
@@ -3293,7 +3908,14 @@ export default function App() {
                   status: 'BTST_OPEN_ALERT',
                   logicReason: params.reason,
                 };
-                if (soundEnabled) playAlertChime(params.dir === 'CE', 'entry');
+                if (soundEnabled) {
+                  playAlertSound(
+                    'BTST',
+                    params.dir === 'CE',
+                    'entry',
+                    voiceEnabled ? `BTST 3:15 PM entry ${params.dir}` : undefined
+                  );
+                }
                 setJournal((prev) => [newOrder, ...prev].slice(0, 80));
                 setJournalTab('BTST (3:15 PM)');
                 setActiveTab('journal');

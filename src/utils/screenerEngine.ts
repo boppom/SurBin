@@ -3216,6 +3216,58 @@ export function classifySpotMarketRegime(
   };
 }
 
+export function formatRegimeShortLabel(regime: SpotRegimeLabel): string {
+  if (regime === 'TRENDING_BULLISH') return 'TRENDING BULLISH';
+  if (regime === 'TRENDING_BEARISH') return 'TRENDING BEARISH';
+  return 'SIDEWAYS';
+}
+
+export function detectTodayTrendTransitions(
+  bars: ComputedBar[]
+): Array<{
+  id: string;
+  candleTime: string;
+  spotClose: number;
+  fromRegime: SpotRegimeLabel;
+  toRegime: SpotRegimeLabel;
+  transitionLabel: string;
+  reasonSummary: string;
+}> {
+  if (bars.length < 24) return [];
+  const latestDayPrefix = bars[bars.length - 1].time.split(' ')[0] ?? '';
+  let firstTodayIdx = bars.findIndex((b) => b.time.startsWith(`${latestDayPrefix} `));
+  if (firstTodayIdx < 0) firstTodayIdx = Math.max(22, bars.length - 26);
+
+  const startIdx = Math.max(22, firstTodayIdx);
+  const transitions: Array<{
+    id: string;
+    candleTime: string;
+    spotClose: number;
+    fromRegime: SpotRegimeLabel;
+    toRegime: SpotRegimeLabel;
+    transitionLabel: string;
+    reasonSummary: string;
+  }> = [];
+
+  let prevRegime = classifySpotMarketRegime(bars, startIdx - 1).regime;
+  for (let i = startIdx; i < bars.length; i++) {
+    const assessment = classifySpotMarketRegime(bars, i);
+    if (assessment.regime !== prevRegime) {
+      transitions.push({
+        id: `TREND|${assessment.candleTime}|${prevRegime}->${assessment.regime}`,
+        candleTime: assessment.candleTime,
+        spotClose: assessment.close,
+        fromRegime: prevRegime,
+        toRegime: assessment.regime,
+        transitionLabel: `${formatRegimeShortLabel(prevRegime)} → ${formatRegimeShortLabel(assessment.regime)}`,
+        reasonSummary: assessment.reasonSummary,
+      });
+      prevRegime = assessment.regime;
+    }
+  }
+  return transitions;
+}
+
 export function generateOneYearFallbackCandles(): Candle[] {
   const candles: Candle[] = [];
   const monthNames = ['Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov'];
