@@ -12,11 +12,13 @@ import {
   Image as ImageIcon,
   Layers,
   Menu,
+  Moon,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Sun,
   TrendingUp,
   Volume2,
   VolumeX,
@@ -331,6 +333,13 @@ export default function App() {
   const marketStatus = useMemo(() => getNseMarketStatus(nowTick), [nowTick]);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('nifty_screener_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [showSoundLab, setShowSoundLab] = useState(false);
   const [showAlertLog, setShowAlertLog] = useState(false);
   const [isLiveAutoScan, setIsLiveAutoScan] = useState(true);
@@ -401,6 +410,15 @@ export default function App() {
       window.removeEventListener('keydown', unlock);
     };
   }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('nifty_screener_theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -2456,6 +2474,26 @@ export default function App() {
                 BTST 3:15 PM
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-slate-700" />
+                  <span>Dark</span>
+                </>
+              )}
+            </button>
 
             <button
               type="button"
