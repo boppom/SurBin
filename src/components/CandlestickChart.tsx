@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ComputedBar } from '../types/screener';
+import { calcCapitalPct, formatSignedPct } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
 
 interface TradeLevels {
@@ -123,42 +124,62 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
         </div>
       </div>
 
-      {optionSummary && (
-        <div className="px-4 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="inline-flex items-center gap-1.5">
-              <span className="font-bold text-slate-900">{optionSummary.strikeLabel}</span>
-              <CopyStrikeButton copyText={optionSummary.strikeLabel} />
-            </div>
-            <span className="text-blue-700 font-semibold">
-              Entry: ₹{optionSummary.entryPremium.toFixed(2)}
-            </span>
-            <span className="text-red-700 font-bold">
-              SL (-{optionSummary.slPoints ?? 20}p): ₹{optionSummary.slValue.toFixed(2)}
-            </span>
-            <span className="text-amber-700 font-semibold">
-              TSL: ₹{optionSummary.trailingSlValue.toFixed(2)}
-            </span>
-            {optionSummary.target1Value !== undefined && (
-              <span className="text-emerald-700 font-semibold">
-                T1 (+{optionSummary.target1Points ?? 40}p): ₹{optionSummary.target1Value.toFixed(2)}
+      {optionSummary && (() => {
+        const slPct = calcCapitalPct(
+          optionSummary.slValue - optionSummary.entryPremium,
+          optionSummary.entryPremium
+        );
+        const t1Pct =
+          optionSummary.target1Value !== undefined
+            ? calcCapitalPct(
+                optionSummary.target1Value - optionSummary.entryPremium,
+                optionSummary.entryPremium
+              )
+            : null;
+        const t2Pct = calcCapitalPct(
+          optionSummary.targetValue - optionSummary.entryPremium,
+          optionSummary.entryPremium
+        );
+        return (
+          <div className="px-4 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <div className="inline-flex items-center gap-1.5">
+                <span className="font-bold text-slate-900">{optionSummary.strikeLabel}</span>
+                <CopyStrikeButton copyText={optionSummary.strikeLabel} />
+              </div>
+              <span className="text-blue-700 font-semibold">
+                Entry: ₹{optionSummary.entryPremium.toFixed(2)}
               </span>
-            )}
-            <span className="text-emerald-700 font-bold">
-              T2 (+{optionSummary.targetPoints ?? 80}p): ₹{optionSummary.targetValue.toFixed(2)}
+              <span className="text-red-700 font-bold">
+                SL (-{optionSummary.slPoints ?? 20}p / {formatSignedPct(slPct)}): ₹{optionSummary.slValue.toFixed(2)}
+              </span>
+              <span className="text-amber-700 font-semibold">
+                TSL: ₹{optionSummary.trailingSlValue.toFixed(2)}
+              </span>
+              {optionSummary.target1Value !== undefined && t1Pct !== null && (
+                <span className="text-emerald-700 font-semibold">
+                  T1 (+{optionSummary.target1Points ?? 40}p / {formatSignedPct(t1Pct)}): ₹{optionSummary.target1Value.toFixed(2)}
+                </span>
+              )}
+              <span className="text-emerald-700 font-bold">
+                T2 (+{optionSummary.targetPoints ?? 80}p / {formatSignedPct(t2Pct)}): ₹{optionSummary.targetValue.toFixed(2)}
+              </span>
+            </div>
+            <span className="font-bold text-slate-900">
+              Capital Req: ₹{optionSummary.capitalRequired.toLocaleString('en-IN')}
             </span>
           </div>
-          <span className="font-bold text-slate-900">
-            Capital Req: ₹{optionSummary.capitalRequired.toLocaleString('en-IN')}
-          </span>
-        </div>
-      )}
+        );
+      })()}
 
       {/* SVG Canvas */}
+      <div className="px-3 py-1 bg-slate-50/70 border-b border-slate-100 text-[10px] font-mono text-slate-500 sm:hidden">
+        Swipe chart sideways to pan · Tap candle for OHLC
+      </div>
       <div className="relative w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto min-h-[300px] block select-none"
+          className="w-full h-auto min-w-[560px] sm:min-w-0 min-h-[300px] block select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
           {/* Gridlines */}
@@ -352,6 +373,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
               <g
                 key={b.time + i}
                 onMouseEnter={() => setHoverIdx(i)}
+                onTouchStart={() => setHoverIdx(i)}
                 className="cursor-crosshair"
               >
                 {b.isDayFirstCandle && (

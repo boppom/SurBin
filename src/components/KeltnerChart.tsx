@@ -166,8 +166,8 @@ export const KeltnerChart: React.FC<KeltnerChartProps> = ({
         </div>
       </div>
 
-      <div className="px-4 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums">
-        <div className="flex flex-wrap items-center gap-4">
+      <div className="px-3.5 sm:px-4 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs font-mono tabular-nums">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div className="inline-flex items-center gap-1.5">
             <span className="font-bold text-slate-900">{optionSummary.strikeLabel}</span>
             <CopyStrikeButton copyText={optionSummary.strikeLabel} />
@@ -176,10 +176,18 @@ export const KeltnerChart: React.FC<KeltnerChartProps> = ({
             Entry: ₹{optionSummary.entryPremium.toFixed(2)}
           </span>
           <span className="text-red-700 font-bold">
-            SL Value (KC Mid): ₹{optionSummary.slValue.toFixed(2)}
+            SL (KC Mid): ₹{optionSummary.slValue.toFixed(2)} (
+            {optionSummary.entryPremium > 0
+              ? `${(((optionSummary.slValue - optionSummary.entryPremium) / optionSummary.entryPremium) * 100).toFixed(1)}%`
+              : '0%'}
+            )
           </span>
           <span className="text-emerald-700 font-bold">
-            Target Value (1:2): ₹{optionSummary.targetValue.toFixed(2)}
+            Target (1:2): ₹{optionSummary.targetValue.toFixed(2)} (+
+            {optionSummary.entryPremium > 0
+              ? `${(((optionSummary.targetValue - optionSummary.entryPremium) / optionSummary.entryPremium) * 100).toFixed(1)}%`
+              : '0%'}
+            )
           </span>
         </div>
         <span className="font-bold text-slate-900">
@@ -187,10 +195,13 @@ export const KeltnerChart: React.FC<KeltnerChartProps> = ({
         </span>
       </div>
 
+      <div className="px-3 py-1 bg-slate-50/70 border-b border-slate-100 text-[10px] font-mono text-slate-500 sm:hidden">
+        Swipe chart sideways to pan · Tap candle for OHLC
+      </div>
       <div className="relative w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto min-h-[320px] block select-none"
+          className="w-full h-auto min-w-[560px] sm:min-w-0 min-h-[320px] block select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
           {/* Price Gridlines */}
@@ -375,6 +386,7 @@ export const KeltnerChart: React.FC<KeltnerChartProps> = ({
               <g
                 key={b.time + i}
                 onMouseEnter={() => setHoverIdx(i)}
+                onTouchStart={() => setHoverIdx(i)}
                 className="cursor-crosshair"
               >
                 {b.isDayFirstCandle && (

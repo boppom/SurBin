@@ -164,10 +164,13 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
         </div>
       )}
 
+      <div className="px-3 py-1 bg-slate-50/70 border-b border-slate-100 text-[10px] font-mono text-slate-500 sm:hidden">
+        Swipe chart sideways to pan · Tap candle for OHLC
+      </div>
       <div className="relative w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-auto min-h-[340px] block select-none"
+          className="w-full h-auto min-w-[560px] sm:min-w-0 min-h-[340px] block select-none"
           onMouseLeave={() => setHoverIdx(null)}
         >
           {/* Price Gridlines */}
@@ -343,6 +346,7 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
               <g
                 key={b.time + i}
                 onMouseEnter={() => setHoverIdx(i)}
+                onTouchStart={() => setHoverIdx(i)}
                 className="cursor-crosshair"
               >
                 {b.isDayFirstCandle && (

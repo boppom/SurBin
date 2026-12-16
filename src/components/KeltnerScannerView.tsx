@@ -3,9 +3,11 @@ import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
 import { ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
   buildTodayTradesForScanner,
+  calcCapitalPct,
   calculateKeltnerOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
+  formatSignedPct,
   scanKeltnerScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -557,11 +559,11 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
         </div>
 
         {/* Read-Only KPI Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <div className="bg-white border border-slate-200 rounded-lg p-3">
-            <p className="text-xs font-medium text-slate-500">ATM Strike &amp; Trigger</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+          <div className="bg-white border border-slate-200 rounded-lg p-2.5 sm:p-3">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">ATM Strike &amp; Trigger</p>
             <div className="flex flex-wrap items-center gap-2 mt-0.5">
-              <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700">
+              <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-blue-700">
                 {contract.strike} {activeSide}
               </p>
               <CopyStrikeButton copyText={contract.displayName} />
@@ -571,9 +573,9 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-blue-200 rounded-lg p-3">
-            <p className="text-xs font-medium text-slate-500">Live Option LTP</p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+          <div className="bg-white border border-blue-200 rounded-lg p-2.5 sm:p-3">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">Live Option LTP</p>
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
               ₹{contract.estimatedPremium.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-500 truncate">
@@ -585,34 +587,40 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3">
-            <p className="text-xs font-medium text-slate-500">Capital Required</p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+          <div className="bg-white border border-slate-200 rounded-lg p-2.5 sm:p-3">
+            <p className="text-[11px] sm:text-xs font-medium text-slate-500">Capital Required</p>
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
               ₹{contract.capitalRequired.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs font-mono text-slate-600">
+            <p className="text-[11px] sm:text-xs font-mono text-slate-600">
               {contract.quantity} Qty (Lot {config.lotSize})
             </p>
           </div>
 
-          <div className="bg-white border border-red-200 rounded-lg p-3">
-            <p className="text-xs font-semibold text-red-700">
+          <div className="bg-white border border-red-200 rounded-lg p-2.5 sm:p-3">
+            <p className="text-[11px] sm:text-xs font-semibold text-red-700">
               SL Value (KC Mid Band)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
-              ₹{kcRisk.optionSlValue.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
+              ₹{kcRisk.optionSlValue.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(-kcRisk.optionRiskPts, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               KC Mid {scan.spotSl.toFixed(1)} · Risk -₹{Math.round(kcRisk.optionRiskPts * contract.quantity).toLocaleString('en-IN')}
             </p>
           </div>
 
-          <div className="bg-white border border-emerald-200 rounded-lg p-3">
-            <p className="text-xs font-semibold text-emerald-700">
+          <div className="bg-white border border-emerald-200 rounded-lg p-2.5 sm:p-3 col-span-2 sm:col-span-2 lg:col-span-1">
+            <p className="text-[11px] sm:text-xs font-semibold text-emerald-700">
               Target Value (1:2 R:R)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-              ₹{kcRisk.optionTargetValue.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
+              ₹{kcRisk.optionTargetValue.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(kcRisk.optionRewardPts, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               Spot Tgt {scan.spotTarget.toFixed(1)} · Gain +₹{Math.round(kcRisk.optionRewardPts * contract.quantity).toLocaleString('en-IN')}

@@ -33,8 +33,8 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ files }) => {
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       {/* File Tabs */}
-      <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-slate-200 bg-slate-50 overflow-x-auto">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-3 sm:px-4 py-3 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
           {files.map((file, idx) => (
             <button
               key={file.filename}
@@ -86,7 +86,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({ files }) => {
       </div>
 
       {/* Code Area */}
-      <div className="bg-slate-950 text-slate-100 p-5 overflow-x-auto max-h-[600px] overflow-y-auto">
+      <div className="bg-slate-950 text-slate-100 p-3 sm:p-5 overflow-x-auto max-h-[600px] overflow-y-auto">
         <pre className="text-xs leading-relaxed font-mono">
           <code>{activeFile.content}</code>
         </pre>

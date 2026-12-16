@@ -63,6 +63,7 @@ import {
 import { generateConfigPy } from './utils/configGenerator';
 import {
   buildTodayTradesForScanner,
+  calcCapitalPct,
   calculateKeltnerOptionRisk,
   calculateOptionLevels,
   calculateRsiWmaOptionRisk,
@@ -74,6 +75,7 @@ import {
   evaluateOptionRiskTs,
   formatFyersOptionSymbol,
   formatRegimeShortLabel,
+  formatSignedPct,
   generateNiftyDataset,
   generateOneYearFallbackCandles,
   getNseMarketStatus,
@@ -2075,11 +2077,13 @@ export default function App() {
       'TargetRewardINR',
       'PnLOptionPoints',
       'PnLINR',
+      'PnLPctOfCap',
       'Status',
       'LogicReason',
     ];
-    const rows = activeOrders.map((j) =>
-      [
+    const rows = activeOrders.map((j) => {
+      const pnlPct = calcCapitalPct(j.pnlInr, j.capitalRequired);
+      return [
         j.orderId,
         j.scannerName ?? 'EMA+ST',
         `"${j.armedTime ?? j.timestamp}"`,
@@ -2104,10 +2108,11 @@ export default function App() {
         j.rewardTargetInr ?? 0,
         j.pnlPoints,
         j.pnlInr,
+        pnlPct.toFixed(1),
         j.status,
         `"${j.logicReason}"`,
-      ].join(',')
-    );
+      ].join(',');
+    });
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -2274,7 +2279,14 @@ export default function App() {
           Math.max(0, (o.optionTargetValue - o.estPremium) * o.quantity)),
       0
     );
+    const maxCapitalInr = activeJournalOrders.reduce(
+      (m, o) => Math.max(m, o.capitalRequired || 0),
+      0
+    );
     const rrRatio = totalRiskInr > 0 ? totalInr / totalRiskInr : 0;
+    const returnPctOnCapital = calcCapitalPct(totalInr, maxCapitalInr);
+    const riskPctOnCapital = calcCapitalPct(-totalRiskInr, maxCapitalInr);
+    const targetPctOnCapital = calcCapitalPct(totalRewardTargetInr, maxCapitalInr);
     return {
       totalPts,
       totalInr,
@@ -2282,7 +2294,11 @@ export default function App() {
       count: activeJournalOrders.length,
       totalRiskInr,
       totalRewardTargetInr,
+      maxCapitalInr,
       rrRatio,
+      returnPctOnCapital,
+      riskPctOnCapital,
+      targetPctOnCapital,
     };
   }, [activeJournalOrders]);
 
@@ -2408,12 +2424,12 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 sm:h-16 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-md"
+              className="lg:hidden p-1.5 sm:p-2 text-slate-600 hover:text-slate-900 rounded-md"
               aria-label="Open navigation"
             >
               <Menu className="w-5 h-5" />
@@ -2423,11 +2439,13 @@ export default function App() {
                 NIFTY50 · Lot {config.lotSize} · {config.entryStartHhmm}–{config.entryEndHhmm} IST
               </span>
               <span className="text-slate-300 hidden sm:inline">/</span>
-              <h1 className="font-semibold text-slate-900 truncate">{breadcrumbLabel}</h1>
+              <h1 className="font-semibold text-slate-900 truncate text-xs sm:text-sm">
+                {breadcrumbLabel}
+              </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="hidden md:inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-lg">
               <button
                 type="button"
@@ -2478,19 +2496,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
               {theme === 'dark' ? (
                 <>
                   <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Light</span>
+                  <span className="hidden xs:inline sm:inline">Light</span>
                 </>
               ) : (
                 <>
                   <Moon className="w-3.5 h-3.5 text-slate-700" />
-                  <span>Dark</span>
+                  <span className="hidden xs:inline sm:inline">Dark</span>
                 </>
               )}
             </button>
@@ -2498,16 +2516,17 @@ export default function App() {
             <button
               type="button"
               onClick={handleDownloadZip}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Download Python Zip</span>
+              <span className="hidden sm:inline">Download Python </span>
+              <span>Zip</span>
             </button>
           </div>
         </header>
 
         {/* Viewport Body */}
-        <main className="flex-1 p-4 sm:p-5 max-w-7xl w-full mx-auto space-y-4">
+        <main className="flex-1 p-3 sm:p-5 pb-20 md:pb-6 max-w-7xl w-full mx-auto space-y-4 overflow-x-hidden">
           {(activeTab === 'screener' ||
             activeTab === 'keltner' ||
             activeTab === 'rsi_wma' ||
@@ -2933,10 +2952,19 @@ export default function App() {
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
                           {atmContract.displayName} · LTP ₹{atmContract.estimatedPremium.toFixed(2)} · Cap ₹
-                          {atmContract.capitalRequired.toLocaleString('en-IN')} · SL (-{config.stopLossPoints}p) ₹
-                          {optionLevels.optionSlValue.toFixed(2)} · T1 (+{config.breakevenTriggerPoints}p) ₹
-                          {(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} · T2 (+{config.targetPoints}p) ₹
-                          {optionLevels.optionTargetValue.toFixed(2)}
+                          {atmContract.capitalRequired.toLocaleString('en-IN')} · SL (-{config.stopLossPoints}p /{' '}
+                          {formatSignedPct(
+                            calcCapitalPct(optionLevels.optionSlValue - atmContract.estimatedPremium, atmContract.estimatedPremium)
+                          )}
+                          ) ₹{optionLevels.optionSlValue.toFixed(2)} · T1 (+{config.breakevenTriggerPoints}p /{' '}
+                          {formatSignedPct(
+                            calcCapitalPct(config.breakevenTriggerPoints, atmContract.estimatedPremium)
+                          )}
+                          ) ₹{(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} · T2 (+{config.targetPoints}p /{' '}
+                          {formatSignedPct(
+                            calcCapitalPct(optionLevels.optionTargetValue - atmContract.estimatedPremium, atmContract.estimatedPremium)
+                          )}
+                          ) ₹{optionLevels.optionTargetValue.toFixed(2)}
                         </p>
                         <CopyStrikeButton copyText={atmContract.displayName} />
                       </div>
@@ -2986,9 +3014,16 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
                     <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
                       {kcContract.displayName} · LTP ₹{kcContract.estimatedPremium.toFixed(2)} · Cap ₹
-                      {kcContract.capitalRequired.toLocaleString('en-IN')} · SL(KC Mid) ₹
-                      {kcVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
-                      {kcVerdictRisk.optionTargetValue.toFixed(2)}
+                      {kcContract.capitalRequired.toLocaleString('en-IN')} · SL(KC Mid){' '}
+                      ₹{kcVerdictRisk.optionSlValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(kcVerdictRisk.optionSlValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
+                      )}
+                      ) · 1:2 Tgt ₹{kcVerdictRisk.optionTargetValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(kcVerdictRisk.optionTargetValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
+                      )}
+                      )
                     </p>
                     <CopyStrikeButton copyText={kcContract.displayName} />
                   </div>
@@ -3036,9 +3071,16 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
                     <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
                       {rsiContract.displayName} · Live Chain LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
-                      {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL(Candle {rsiScan.direction === 'CE' ? 'Low' : 'High'} {rsiScan.spotSl.toFixed(1)}) ₹
-                      {rsiVerdictRisk.optionSlValue.toFixed(2)} · 1:3 Tgt ₹
-                      {rsiVerdictRisk.optionTargetValue.toFixed(2)}
+                      {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
+                      {rsiVerdictRisk.optionSlValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(rsiVerdictRisk.optionSlValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
+                      )}
+                      ) · 1:3 Tgt ₹{rsiVerdictRisk.optionTargetValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(rsiVerdictRisk.optionTargetValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
+                      )}
+                      )
                     </p>
                     <CopyStrikeButton copyText={rsiContract.displayName} />
                   </div>
@@ -3087,8 +3129,15 @@ export default function App() {
                     <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
                       ATM: {btstContract.displayName} · LTP ₹{btstContract.estimatedPremium.toFixed(2)} · Cap ₹
                       {btstContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
-                      {btstVerdictRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
-                      {btstVerdictRisk.optionTargetValue.toFixed(2)}
+                      {btstVerdictRisk.optionSlValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(btstVerdictRisk.optionSlValue - btstContract.estimatedPremium, btstContract.estimatedPremium)
+                      )}
+                      ) · 1:2 Tgt ₹{btstVerdictRisk.optionTargetValue.toFixed(2)} (
+                      {formatSignedPct(
+                        calcCapitalPct(btstVerdictRisk.optionTargetValue - btstContract.estimatedPremium, btstContract.estimatedPremium)
+                      )}
+                      )
                     </p>
                     <CopyStrikeButton copyText={btstContract.displayName} />
                   </div>
@@ -3112,7 +3161,7 @@ export default function App() {
                       : 'border-blue-300 bg-blue-50'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <BellRing
                       className={`w-4 h-4 shrink-0 animate-pulse ${
                         armedAlert.scannerName === 'BTST (3:15 PM)' &&
@@ -3156,11 +3205,13 @@ export default function App() {
                     <span>LTP ₹{armedAlert.ltp.toFixed(2)}</span>
                     <span>Cap ₹{armedAlert.capitalRequired.toLocaleString('en-IN')}</span>
                     <span className="text-red-700 font-semibold">
-                      SL ₹{armedAlert.optionSl.toFixed(2)} (Spot {armedAlert.spotSl.toFixed(1)})
+                      SL ₹{armedAlert.optionSl.toFixed(2)} (
+                      {formatSignedPct(calcCapitalPct(armedAlert.optionSl - armedAlert.ltp, armedAlert.ltp))})
                     </span>
                     <span className="text-emerald-700 font-semibold">
                       {armedAlert.scannerName === 'RSI(4)/WMA(21)' ? '1:3 Tgt' : '1:2 Tgt'} ₹
-                      {armedAlert.optionTarget.toFixed(2)}
+                      {armedAlert.optionTarget.toFixed(2)} (
+                      {formatSignedPct(calcCapitalPct(armedAlert.optionTarget - armedAlert.ltp, armedAlert.ltp))})
                     </span>
                   </div>
                 </div>
@@ -3524,75 +3575,107 @@ export default function App() {
                 )}
 
                 {/* Read-Only KPI Cards Derived Strictly from Live Option Chain */}
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-                  <div className="bg-white border border-slate-200 rounded-lg p-3">
-                    <p className="text-xs font-medium text-slate-500">ATM Strike Price</p>
-                    <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                      <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700">
-                        {atmContract.strike} {activeSide}
-                      </p>
-                      <CopyStrikeButton copyText={atmContract.displayName} />
+                {(() => {
+                  const emaRiskInr = Math.round(
+                    Math.max(0, atmContract.estimatedPremium - optionLevels.optionSlValue) *
+                      atmContract.quantity
+                  );
+                  const emaSlPct = calcCapitalPct(
+                    optionLevels.optionSlValue - atmContract.estimatedPremium,
+                    atmContract.estimatedPremium
+                  );
+                  const emaT1Pct = calcCapitalPct(
+                    config.breakevenTriggerPoints,
+                    atmContract.estimatedPremium
+                  );
+                  const emaT2Pct = calcCapitalPct(
+                    optionLevels.optionTargetValue - atmContract.estimatedPremium,
+                    atmContract.estimatedPremium
+                  );
+                  const emaT1LockPct = calcCapitalPct(
+                    Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints),
+                    atmContract.estimatedPremium
+                  );
+                  const emaT2LockPct = calcCapitalPct(
+                    config.targetLockPoints,
+                    atmContract.estimatedPremium
+                  );
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs font-medium text-slate-500">ATM Strike Price</p>
+                        <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                          <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-blue-700">
+                            {atmContract.strike} {activeSide}
+                          </p>
+                          <CopyStrikeButton copyText={atmContract.displayName} />
+                        </div>
+                        <p className="text-xs font-mono text-slate-600">
+                          {atmContract.expiryInfo.expiryLabel} · Spot {spotTradeLevels.entryPrice.toFixed(2)}
+                        </p>
+                      </div>
+
+                      <div className="bg-white border border-blue-200 rounded-lg p-3">
+                        <p className="text-xs font-medium text-slate-500">
+                          Live Option LTP
+                        </p>
+                        <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+                          ₹{atmContract.estimatedPremium.toFixed(2)}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {liveMatchedLtp
+                            ? `Live NSE Feed · ${atmContract.expiryInfo.expiryLabel}`
+                            : liveFeedActive
+                              ? 'Weekly BS Fallback'
+                              : 'Syncing live option LTP...'}
+                        </p>
+                      </div>
+
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs font-medium text-slate-500">Capital Required</p>
+                        <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+                          ₹{atmContract.capitalRequired.toLocaleString('en-IN')}
+                        </p>
+                        <p className="text-xs font-mono text-slate-600">
+                          {atmContract.quantity} Qty (Lot {config.lotSize})
+                        </p>
+                      </div>
+
+                      <div className="bg-white border border-red-200 rounded-lg p-3">
+                        <p className="text-xs font-semibold text-red-700">
+                          SL Value (-{config.stopLossPoints}p · {formatSignedPct(emaSlPct)})
+                        </p>
+                        <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
+                          ₹{optionLevels.optionSlValue.toFixed(2)}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-600">
+                          Max Risk -₹{emaRiskInr.toLocaleString('en-IN')} ({formatSignedPct(emaSlPct)} Cap)
+                        </p>
+                        {activeTrailingSlDisplay > optionLevels.optionSlValue && (
+                          <p className="text-[11px] font-mono font-semibold text-amber-700">
+                            Active TSL: ₹{activeTrailingSlDisplay.toFixed(2)} (
+                            {formatSignedPct(
+                              calcCapitalPct(activeTrailingSlDisplay - atmContract.estimatedPremium, atmContract.estimatedPremium)
+                            )}
+                            )
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="bg-white border border-emerald-200 rounded-lg p-3 col-span-2 sm:col-span-2 lg:col-span-1">
+                        <p className="text-xs font-semibold text-emerald-700">
+                          T1 ({formatSignedPct(emaT1Pct)}) / T2 ({formatSignedPct(emaT2Pct)})
+                        </p>
+                        <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
+                          ₹{(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} / ₹{optionLevels.optionTargetValue.toFixed(2)}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-600">
+                          T1 Lock {formatSignedPct(emaT1LockPct)} · T2 Lock {formatSignedPct(emaT2LockPct)} Cap
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-xs font-mono text-slate-600">
-                      {atmContract.expiryInfo.expiryLabel} · Spot {spotTradeLevels.entryPrice.toFixed(2)}
-                    </p>
-                  </div>
-
-                  <div className="bg-white border border-blue-200 rounded-lg p-3">
-                    <p className="text-xs font-medium text-slate-500">
-                      Live Option LTP
-                    </p>
-                    <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                      ₹{atmContract.estimatedPremium.toFixed(2)}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-500 truncate">
-                      {liveMatchedLtp
-                        ? `Live NSE Feed · ${atmContract.expiryInfo.expiryLabel}`
-                        : liveFeedActive
-                          ? 'Weekly BS Fallback'
-                          : 'Syncing live option LTP...'}
-                    </p>
-                  </div>
-
-                  <div className="bg-white border border-slate-200 rounded-lg p-3">
-                    <p className="text-xs font-medium text-slate-500">Capital Required</p>
-                    <p className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                      ₹{atmContract.capitalRequired.toLocaleString('en-IN')}
-                    </p>
-                    <p className="text-xs font-mono text-slate-600">
-                      {atmContract.quantity} Qty (Lot {config.lotSize})
-                    </p>
-                  </div>
-
-                  <div className="bg-white border border-red-200 rounded-lg p-3">
-                    <p className="text-xs font-semibold text-red-700">
-                      SL Value (-{config.stopLossPoints}p)
-                    </p>
-                    <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
-                      ₹{optionLevels.optionSlValue.toFixed(2)}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-600">
-                      Max Risk -₹{Math.round(Math.max(0, atmContract.estimatedPremium - optionLevels.optionSlValue) * atmContract.quantity).toLocaleString('en-IN')} · Spot SL {spotTradeLevels.slPrice.toFixed(1)}
-                    </p>
-                    {activeTrailingSlDisplay > optionLevels.optionSlValue && (
-                      <p className="text-[11px] font-mono font-semibold text-amber-700">
-                        Active TSL: ₹{activeTrailingSlDisplay.toFixed(2)}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="bg-white border border-emerald-200 rounded-lg p-3">
-                    <p className="text-xs font-semibold text-emerald-700">
-                      T1 (+{config.breakevenTriggerPoints}p) / T2 (+{config.targetPoints}p)
-                    </p>
-                    <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-                      ₹{(atmContract.estimatedPremium + config.breakevenTriggerPoints).toFixed(2)} / ₹{optionLevels.optionTargetValue.toFixed(2)}
-                    </p>
-                    <p className="text-[11px] font-mono text-slate-600">
-                      T1 Lock +{Math.max(0, config.breakevenTriggerPoints - config.trailStepPoints)}p · T2 Lock +{config.targetLockPoints}p (T1+20)
-                    </p>
-                  </div>
-                </div>
+                  );
+                })()}
               </section>
 
               {/* Today's Entries, Dynamic TSL & Live P&L Status */}
@@ -4038,7 +4121,7 @@ export default function App() {
               </div>
 
               {/* Separate Strategy Journal Selector Tabs */}
-              <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/80 rounded-xl">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/80 rounded-xl w-full sm:w-fit">
                 {(
                   [
                     { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (${journalCounts.rsi})` },
@@ -4051,7 +4134,7 @@ export default function App() {
                     key={tab.id}
                     type="button"
                     onClick={() => setJournalTab(tab.id)}
-                    className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`flex-1 sm:flex-initial px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                       journalTab === tab.id
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -4063,10 +4146,10 @@ export default function App() {
               </div>
 
               {/* Strategy Performance & Risk-Reward Summary */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
                   <p className="text-xs text-slate-500">{journalTab} Entries</p>
-                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
                     {journalStats.count}
                   </p>
                   <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
@@ -4074,20 +4157,23 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Total Risk vs Target</p>
-                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                    ₹{journalStats.totalRiskInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+                  <p className="text-xs text-slate-500">Total Risk vs Target (% Cap)</p>
+                  <p className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+                    ₹{journalStats.totalRiskInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}{' '}
+                    <span className="text-xs font-semibold text-red-700">
+                      ({formatSignedPct(journalStats.riskPctOnCapital)})
+                    </span>
                   </p>
                   <p className="text-xs font-mono tabular-nums text-emerald-700 mt-1">
-                    Target Reward +₹{journalStats.totalRewardTargetInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                    Target +₹{journalStats.totalRewardTargetInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })} ({formatSignedPct(journalStats.targetPctOnCapital)})
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
                   <p className="text-xs text-slate-500">Achieved Risk : Reward</p>
                   <p
-                    className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                    className={`text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 ${
                       journalStats.rrRatio >= 0 ? 'text-emerald-700' : 'text-red-700'
                     }`}
                   >
@@ -4100,24 +4186,25 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Net Strategy P&amp;L</p>
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+                  <p className="text-xs text-slate-500">Net Strategy P&amp;L (% Cap)</p>
                   <p
-                    className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
+                    className={`text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 ${
                       journalStats.totalInr >= 0 ? 'text-emerald-700' : 'text-red-700'
                     }`}
                   >
                     {journalStats.totalInr >= 0 ? '+' : '-'}₹
                     {Math.abs(journalStats.totalInr).toLocaleString('en-IN', {
                       maximumFractionDigits: 0,
-                    })}
+                    })}{' '}
+                    <span className="text-xs sm:text-sm font-bold">
+                      ({formatSignedPct(journalStats.returnPctOnCapital)})
+                    </span>
                   </p>
                   <p className="text-xs font-mono tabular-nums text-slate-500 mt-1">
                     {journalStats.count === 0
                       ? 'Sync to inspect today'
-                      : journalStats.totalInr >= 0
-                        ? 'Strategy Working Profitably'
-                        : 'Strategy In Drawdown'}
+                      : `Peak Cap ₹${journalStats.maxCapitalInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
                   </p>
                 </div>
               </div>
@@ -4140,6 +4227,7 @@ export default function App() {
                           cfg: config,
                           liveChain: liveChainByWeek[config.expiryWeekOffset],
                           liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+                          realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
                         });
                         handleSyncScannerTradesToJournal(journalTab, todayEntries);
                       }}
@@ -4149,133 +4237,211 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                          <th className="py-2.5 px-3">Entry Time</th>
-                          <th className="py-2.5 px-3">Exit Time</th>
-                          <th className="py-2.5 px-3">ATM Strike</th>
-                          <th className="py-2.5 px-3 text-right">Price Moved (Spot &amp; Opt)</th>
-                          <th className="py-2.5 px-3 text-right">Capital Req.</th>
-                          <th className="py-2.5 px-3 text-right">SL / TSL / Target</th>
-                          <th className="py-2.5 px-3 text-right">Risk / R:R</th>
-                          <th className="py-2.5 px-3">Status</th>
-                          <th className="py-2.5 px-3 text-right">P&amp;L Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-xs">
-                        {activeJournalOrders.map((o) => {
-                          const riskAmt =
-                            o.riskInr ??
-                            Math.max(1, (o.estPremium - o.optionSlValue) * o.quantity);
-                          const rr = riskAmt > 0 ? o.pnlInr / riskAmt : 0;
-                          const currOpt = o.currentOptionPrice ?? o.exitOptionPrice ?? o.estPremium;
-                          const spotMove =
-                            o.spotMovedPts ??
-                            (o.exitSpot
-                              ? o.optionType === 'CE'
-                                ? o.exitSpot - o.spotPrice
-                                : o.spotPrice - o.exitSpot
-                              : 0);
+                  <>
+                    {/* Mobile Stacked Journal Cards */}
+                    <div className="md:hidden divide-y divide-slate-200">
+                      {activeJournalOrders.map((o) => {
+                        const riskAmt =
+                          o.riskInr ??
+                          Math.max(1, (o.estPremium - o.optionSlValue) * o.quantity);
+                        const rr = riskAmt > 0 ? o.pnlInr / riskAmt : 0;
+                        const currOpt = o.currentOptionPrice ?? o.exitOptionPrice ?? o.estPremium;
+                        const pnlCapPct = calcCapitalPct(o.pnlInr, o.capitalRequired);
+                        const slPct = calcCapitalPct(o.optionSlValue - o.estPremium, o.estPremium);
+                        const tgtPct = calcCapitalPct(o.optionTargetValue - o.estPremium, o.estPremium);
 
-                          return (
-                            <tr key={o.orderId} className="hover:bg-slate-50/70">
-                              <td className="py-3 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
-                                {o.timestamp}
-                                {o.armedTime && o.armedTime !== o.timestamp && (
-                                  <span className="block text-[11px] text-slate-500">
-                                    Armed {o.armedTime}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                                {o.exitTime ?? (o.action === 'BUY' ? 'Open (Live)' : '—')}
-                              </td>
-                              <td className="py-3 px-3 whitespace-nowrap">
-                                <div className="inline-flex items-center gap-1.5">
+                        return (
+                          <div key={`mob-j-${o.orderId}`} className="p-3.5 space-y-2 text-xs">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
                                   <span
-                                    className={`font-semibold ${
-                                      o.optionType === 'CE'
-                                        ? 'text-emerald-700'
-                                        : 'text-red-700'
+                                    className={`font-bold truncate ${
+                                      o.optionType === 'CE' ? 'text-emerald-700' : 'text-red-700'
                                     }`}
                                   >
                                     {o.displayName}
                                   </span>
                                   <CopyStrikeButton copyText={o.displayName} />
                                 </div>
-                                <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
-                                  {o.symbol}
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                <span
-                                  className={`font-semibold ${
-                                    spotMove >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                                  {o.timestamp} → {o.exitTime ?? (o.action === 'BUY' ? 'Live' : '—')} · {o.status}
+                                </p>
+                              </div>
+                              <div className="text-right font-mono tabular-nums shrink-0">
+                                <p
+                                  className={`font-extrabold ${
+                                    o.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
                                   }`}
                                 >
-                                  Spot {spotMove >= 0 ? '+' : ''}
-                                  {spotMove.toFixed(1)}p
-                                </span>
-                                <span className="block text-[11px] text-slate-500">
-                                  Opt ₹{o.estPremium.toFixed(1)} → ₹{currOpt.toFixed(1)} ({o.pnlPoints >= 0 ? '+' : ''}{o.pnlPoints.toFixed(1)}p)
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
-                                ₹{o.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                <span className="text-red-700 font-semibold">
-                                  ₹{o.optionSlValue.toFixed(1)}
-                                </span>{' '}
-                                /{' '}
-                                <span className="text-amber-700 font-semibold">
-                                  ₹{o.trailingSlOption.toFixed(1)}
-                                </span>{' '}
-                                /{' '}
-                                <span className="text-emerald-700 font-semibold">
-                                  ₹{o.optionTargetValue.toFixed(1)}
-                                </span>
-                                <span className="block text-[11px] text-slate-500">
-                                  Spot SL {o.stopLossSpot.toFixed(1)}
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                <span
-                                  className={`font-bold ${
-                                    rr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                  {o.pnlInr >= 0 ? '+' : '-'}₹
+                                  {Math.abs(o.pnlInr).toLocaleString('en-IN', { maximumFractionDigits: 0 })}{' '}
+                                  ({formatSignedPct(pnlCapPct)})
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  {o.pnlPoints >= 0 ? '+' : ''}{o.pnlPoints.toFixed(1)}p · {rr >= 0 ? `+${rr.toFixed(2)}R` : `${rr.toFixed(2)}R`}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 font-mono tabular-nums text-[11px]">
+                              <div>
+                                <p className="text-slate-500">Opt Entry→Now</p>
+                                <p className="font-semibold text-slate-900">
+                                  ₹{o.estPremium.toFixed(1)}→₹{currOpt.toFixed(1)}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-slate-500">SL / Tgt (% Cap)</p>
+                                <p className="font-semibold">
+                                  <span className="text-red-700">{formatSignedPct(slPct)}</span> /{' '}
+                                  <span className="text-emerald-700">{formatSignedPct(tgtPct)}</span>
+                                </p>
+                              </div>
+                              <div className="text-right">
+                                <p className="text-slate-500">Cap Req</p>
+                                <p className="font-semibold text-slate-900">
+                                  ₹{o.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                            <th className="py-2.5 px-3">Entry Time</th>
+                            <th className="py-2.5 px-3">Exit Time</th>
+                            <th className="py-2.5 px-3">ATM Strike</th>
+                            <th className="py-2.5 px-3 text-right">Price Moved (Spot &amp; Opt)</th>
+                            <th className="py-2.5 px-3 text-right">Capital Req.</th>
+                            <th className="py-2.5 px-3 text-right">SL / TSL / Target (% Cap)</th>
+                            <th className="py-2.5 px-3 text-right">Risk / R:R</th>
+                            <th className="py-2.5 px-3">Status</th>
+                            <th className="py-2.5 px-3 text-right">P&amp;L (% Cap)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-xs">
+                          {activeJournalOrders.map((o) => {
+                            const riskAmt =
+                              o.riskInr ??
+                              Math.max(1, (o.estPremium - o.optionSlValue) * o.quantity);
+                            const rr = riskAmt > 0 ? o.pnlInr / riskAmt : 0;
+                            const currOpt = o.currentOptionPrice ?? o.exitOptionPrice ?? o.estPremium;
+                            const spotMove =
+                              o.spotMovedPts ??
+                              (o.exitSpot
+                                ? o.optionType === 'CE'
+                                  ? o.exitSpot - o.spotPrice
+                                  : o.spotPrice - o.exitSpot
+                                : 0);
+                            const pnlCapPct = calcCapitalPct(o.pnlInr, o.capitalRequired);
+                            const slPct = calcCapitalPct(o.optionSlValue - o.estPremium, o.estPremium);
+                            const tgtPct = calcCapitalPct(o.optionTargetValue - o.estPremium, o.estPremium);
+
+                            return (
+                              <tr key={o.orderId} className="hover:bg-slate-50/70">
+                                <td className="py-3 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
+                                  {o.timestamp}
+                                  {o.armedTime && o.armedTime !== o.timestamp && (
+                                    <span className="block text-[11px] text-slate-500">
+                                      Armed {o.armedTime}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                                  {o.exitTime ?? (o.action === 'BUY' ? 'Open (Live)' : '—')}
+                                </td>
+                                <td className="py-3 px-3 whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className={`font-semibold ${
+                                        o.optionType === 'CE'
+                                          ? 'text-emerald-700'
+                                          : 'text-red-700'
+                                      }`}
+                                    >
+                                      {o.displayName}
+                                    </span>
+                                    <CopyStrikeButton copyText={o.displayName} />
+                                  </div>
+                                  <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
+                                    {o.symbol}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                  <span
+                                    className={`font-semibold ${
+                                      spotMove >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                  >
+                                    Spot {spotMove >= 0 ? '+' : ''}
+                                    {spotMove.toFixed(1)}p
+                                  </span>
+                                  <span className="block text-[11px] text-slate-500">
+                                    Opt ₹{o.estPremium.toFixed(1)} → ₹{currOpt.toFixed(1)} ({o.pnlPoints >= 0 ? '+' : ''}{o.pnlPoints.toFixed(1)}p)
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
+                                  ₹{o.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                  <span className="text-red-700 font-semibold">
+                                    ₹{o.optionSlValue.toFixed(1)} ({formatSignedPct(slPct)})
+                                  </span>{' '}
+                                  /{' '}
+                                  <span className="text-amber-700 font-semibold">
+                                    ₹{o.trailingSlOption.toFixed(1)}
+                                  </span>{' '}
+                                  /{' '}
+                                  <span className="text-emerald-700 font-semibold">
+                                    ₹{o.optionTargetValue.toFixed(1)} ({formatSignedPct(tgtPct)})
+                                  </span>
+                                  <span className="block text-[11px] text-slate-500">
+                                    Spot SL {o.stopLossSpot.toFixed(1)}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                  <span
+                                    className={`font-bold ${
+                                      rr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                  >
+                                    {rr >= 0 ? `+${rr.toFixed(2)}R` : `${rr.toFixed(2)}R`}
+                                  </span>
+                                  <span className="block text-[11px] text-slate-500">
+                                    Risk ₹{riskAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                  {o.status}
+                                </td>
+                                <td
+                                  className={`py-3 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                                    o.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
                                   }`}
                                 >
-                                  {rr >= 0 ? `+${rr.toFixed(2)}R` : `${rr.toFixed(2)}R`}
-                                </span>
-                                <span className="block text-[11px] text-slate-500">
-                                  Risk ₹{riskAmt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                                </span>
-                              </td>
-                              <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
-                                {o.status}
-                              </td>
-                              <td
-                                className={`py-3 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                                  o.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
-                                }`}
-                              >
-                                {o.pnlInr >= 0 ? '+' : '-'}₹
-                                {Math.abs(o.pnlInr).toLocaleString('en-IN', {
-                                  maximumFractionDigits: 0,
-                                })}
-                                <span className="block text-[11px] font-normal">
-                                  ({o.pnlPoints >= 0 ? '+' : ''}
-                                  {o.pnlPoints.toFixed(1)}p)
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                  {o.pnlInr >= 0 ? '+' : '-'}₹
+                                  {Math.abs(o.pnlInr).toLocaleString('en-IN', {
+                                    maximumFractionDigits: 0,
+                                  })}{' '}
+                                  ({formatSignedPct(pnlCapPct)})
+                                  <span className="block text-[11px] font-normal">
+                                    ({o.pnlPoints >= 0 ? '+' : ''}
+                                    {o.pnlPoints.toFixed(1)}p)
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
               </div>
             </div>
@@ -4302,6 +4468,59 @@ export default function App() {
           {activeTab === 'mapping' && <ChartMappingView />}
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-40 md:hidden h-14 bg-white border-t border-slate-200 dark:bg-slate-900 dark:border-slate-800 grid grid-cols-5"
+      >
+        {(
+          [
+            { id: 'screener', label: 'EMA+ST', icon: Activity },
+            { id: 'keltner', label: 'Keltner', icon: Layers },
+            { id: 'rsi_wma', label: 'RSI/WMA', icon: TrendingUp },
+            { id: 'btst', label: 'BTST', icon: Clock },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={`bot-${item.id}`}
+              type="button"
+              onClick={() => {
+                setActiveTab(item.id);
+                setMobileNavOpen(false);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                active
+                  ? 'text-blue-700 dark:text-blue-400'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-full px-1">{item.label}</span>
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen((prev) => !prev)}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeTab === 'backtest' ||
+            activeTab === 'journal' ||
+            activeTab === 'code' ||
+            activeTab === 'config' ||
+            activeTab === 'mapping'
+              ? 'text-blue-700 dark:text-blue-400'
+              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
+          }`}
+        >
+          <Menu className="w-4 h-4 shrink-0" />
+          <span>More</span>
+        </button>
+      </nav>
     </div>
   );
 }

@@ -3,9 +3,11 @@ import { BellRing, RefreshCw } from 'lucide-react';
 import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
   buildTodayTradesForScanner,
+  calcCapitalPct,
   calculateRsiWmaOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
+  formatSignedPct,
   scanRsiWmaScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -448,16 +450,16 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Compact Aligned Weekly Expiry Switcher */}
-            <div className="inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-xs">
+            <div className="grid grid-cols-2 sm:inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-xs w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => {
                   onChangeConfig({ ...config, expiryWeekOffset: 0 });
                   if (!liveChainByWeek[0]) onSyncLiveMarket(0);
                 }}
-                className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-2 sm:py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
                   config.expiryWeekOffset === 0
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -472,7 +474,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
                   onChangeConfig({ ...config, expiryWeekOffset: 1 });
                   if (!liveChainByWeek[1]) onSyncLiveMarket(1);
                 }}
-                className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-2 sm:py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
                   config.expiryWeekOffset === 1
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -516,22 +518,22 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
             <span>
-              Live LTP ₹{liveChainDisplayLtp.toFixed(2)} · SL ₹{rsiRisk.optionSlValue.toFixed(2)} · 1:3 Tgt ₹
-              {rsiRisk.optionTargetValue.toFixed(2)}
+              Live LTP ₹{liveChainDisplayLtp.toFixed(2)} · SL ₹{rsiRisk.optionSlValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(-rsiRisk.optionRiskPts, effectiveEntryPremium))}) · 1:3 Tgt ₹
+              {rsiRisk.optionTargetValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(rsiRisk.optionRewardPts, effectiveEntryPremium))})
             </span>
           </div>
         )}
 
         {/* Clear Numeric SL / TSL / Target Value Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
-          <div className="bg-white border border-slate-200 rounded-lg p-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div className="bg-white border border-slate-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-medium text-slate-500">
               {liveMatchedLtp && liveMatchedLtp > 0
                 ? 'Live Option Chain LTP'
                 : 'Option Entry Value'}{' '}
               (Lot {config.lotSize})
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
               ₹{liveChainDisplayLtp.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
@@ -543,12 +545,15 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-red-200 rounded-lg p-3">
+          <div className="bg-white border border-red-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-red-700">
-              Initial SL (Armed Candle {activeSide === 'CE' ? 'Low' : 'High'})
+              Initial SL (Candle {activeSide === 'CE' ? 'Low' : 'High'})
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
-              ₹{rsiRisk.optionSlValue.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
+              ₹{rsiRisk.optionSlValue.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(-rsiRisk.optionRiskPts, effectiveEntryPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               Spot SL {scan.spotSl.toFixed(1)} (-₹
@@ -559,49 +564,52 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-amber-200 rounded-lg p-3">
+          <div className="bg-white border border-amber-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-amber-800">
-              Target 1 (1:1) → TSL Entry (BE)
+              Target 1 (1:1) → TSL Entry
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-amber-700 mt-0.5">
-              ₹{rsiRisk.optionTslAt1R.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-amber-700 mt-0.5">
+              ₹{rsiRisk.optionTslAt1R.toFixed(2)}{' '}
+              <span className="text-xs font-bold">(0.0%)</span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              At T1 ₹{rsiRisk.optionTarget1Value.toFixed(1)} ({spotOneToOne}) → Spot{' '}
-              {spotTslAt1R}
+              T1 ₹{rsiRisk.optionTarget1Value.toFixed(1)} ({formatSignedPct(calcCapitalPct(rsiRisk.optionRiskPts, effectiveEntryPremium))}) · {spotTslAt1R}
             </p>
           </div>
 
-          <div className="bg-white border border-amber-300 rounded-lg p-3">
+          <div className="bg-white border border-amber-300 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-amber-900">
               Target 2 (1:2) → TSL (1.5R)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-amber-800 mt-0.5">
-              ₹{rsiRisk.optionTslAt2R.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-amber-800 mt-0.5">
+              ₹{rsiRisk.optionTslAt2R.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(rsiRisk.optionRiskPts * 1.5, effectiveEntryPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              At T2 ₹{rsiRisk.optionTarget2Value.toFixed(1)} ({spotTwoToOne}) → Spot{' '}
-              {spotTslAt2R} (+₹
+              T2 ₹{rsiRisk.optionTarget2Value.toFixed(1)} ({formatSignedPct(calcCapitalPct(rsiRisk.optionRiskPts * 2, effectiveEntryPremium))}) · +₹
               {Math.round(
                 rsiRisk.optionRiskPts * 1.5 * contract.quantity
               ).toLocaleString('en-IN')}
-              )
             </p>
           </div>
 
-          <div className="bg-white border border-emerald-200 rounded-lg p-3 col-span-2 md:col-span-1">
+          <div className="bg-white border border-emerald-200 rounded-lg p-2.5 sm:p-3 col-span-2 sm:col-span-2 lg:col-span-1">
             <p className="text-[11px] font-semibold text-emerald-700">
               Target 3 (1:3) → TSL 2.5R
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-              ₹{rsiRisk.optionTarget3Value.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
+              ₹{rsiRisk.optionTarget3Value.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(rsiRisk.optionRewardPts, effectiveEntryPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              TSL ₹{rsiRisk.optionTslAt3R.toFixed(1)} · Spot {scan.spotTarget.toFixed(1)} (+₹
+              TSL ₹{rsiRisk.optionTslAt3R.toFixed(1)} ({formatSignedPct(calcCapitalPct(rsiRisk.optionRiskPts * 2.5, effectiveEntryPremium))}) · +₹
               {Math.round(rsiRisk.optionRewardPts * contract.quantity).toLocaleString(
                 'en-IN'
               )}
-              )
             </p>
           </div>
         </div>

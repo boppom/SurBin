@@ -13,6 +13,7 @@ import {
   ScannerSixMonthReport,
 } from '../types/screener';
 import { CopyStrikeButton } from './CopyStrikeButton';
+import { calcCapitalPct, formatSignedPct } from '../utils/screenerEngine';
 
 interface BacktestDataMeta {
   sourceLabel: string;
@@ -203,11 +204,15 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       'ExitSpot',
       'CapitalRequiredINR',
       'ExitReason',
+      'TargetPctOfCap',
       'PnLPts',
       'PnLINR',
+      'PnLPctOfCap',
     ];
-    const rows = activeReport.trades.map((t) =>
-      [
+    const rows = activeReport.trades.map((t) => {
+      const targetPct = calcCapitalPct(t.optionTargetPrice - t.estPremium, t.estPremium);
+      const pnlPct = calcCapitalPct(t.pnlInr, t.capitalRequired);
+      return [
         t.tradeNo,
         selectedScanner,
         `"${t.entryTime}"`,
@@ -225,10 +230,12 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         t.exitSpot,
         t.capitalRequired,
         t.exitReason,
+        targetPct.toFixed(1),
         t.pnlPoints,
         t.pnlInr,
-      ].join(',')
-    );
+        pnlPct.toFixed(1),
+      ].join(',');
+    });
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -516,7 +523,65 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Stacked Cards: 1-Year Performance Matrix */}
+        <div className="md:hidden divide-y divide-slate-200">
+          {SCANNER_ORDER.map((name) => {
+            const rep = multiSummary.reports[name];
+            const selected = selectedScanner === name;
+            const avgWinPct = calcCapitalPct(rep.avgWinInr, rep.avgCapitalRequired);
+            const avgLossPct = calcCapitalPct(-rep.avgLossInr, rep.avgCapitalRequired);
+            return (
+              <button
+                key={`mob-matrix-${name}`}
+                type="button"
+                onClick={() => onSelectScanner(name)}
+                className={`w-full text-left p-3.5 space-y-2.5 transition-colors cursor-pointer ${
+                  selected ? 'bg-slate-100/80' : 'bg-white hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-sm font-bold text-slate-900">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: SCANNER_META[name].color }}
+                    />
+                    <span>{name}</span>
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums text-sm font-extrabold ${
+                      rep.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatInrSigned(rep.netInr)} ({rep.roiPercent >= 0 ? '+' : ''}{rep.roiPercent}%)
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                  <div>
+                    <p className="text-slate-500">Win Rate</p>
+                    <p className="font-bold text-slate-900">
+                      {rep.winRate}% ({rep.wins}W/{rep.losses}L)
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Avg W / L %</p>
+                    <p className="font-semibold">
+                      <span className="text-emerald-700">{formatSignedPct(avgWinPct)}</span> /{' '}
+                      <span className="text-red-700">{formatSignedPct(avgLossPct)}</span>
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-slate-500">PF / Max DD</p>
+                    <p className="font-semibold text-slate-900">
+                      {rep.profitFactor.toFixed(2)} / <span className="text-red-700">-{rep.maxDrawdownPct}%</span>
+                    </p>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
@@ -526,10 +591,10 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                 <th className="py-2.5 px-3 text-right">CE / PE Win %</th>
                 <th className="py-2.5 px-3 text-right">Net Pts</th>
                 <th className="py-2.5 px-3 text-right">Net P&amp;L (₹)</th>
-                <th className="py-2.5 px-3 text-right">ROI %</th>
+                <th className="py-2.5 px-3 text-right">ROI % (Cap)</th>
                 <th className="py-2.5 px-3 text-right">Max Drawdown</th>
                 <th className="py-2.5 px-3 text-right">Profit Factor</th>
-                <th className="py-2.5 px-3 text-right">Avg Win / Loss</th>
+                <th className="py-2.5 px-3 text-right">Avg Win / Loss (% Cap)</th>
                 <th className="py-2.5 px-4 text-right">Expectancy</th>
               </tr>
             </thead>
@@ -537,6 +602,8 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               {SCANNER_ORDER.map((name) => {
                 const rep = multiSummary.reports[name];
                 const selected = selectedScanner === name;
+                const avgWinPct = calcCapitalPct(rep.avgWinInr, rep.avgCapitalRequired);
+                const avgLossPct = calcCapitalPct(-rep.avgLossInr, rep.avgCapitalRequired);
                 return (
                   <tr
                     key={name}
@@ -599,9 +666,13 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                       {rep.profitFactor.toFixed(2)}
                     </td>
                     <td className="py-3 px-3 text-right text-slate-700 whitespace-nowrap">
-                      <span className="text-emerald-700">+₹{rep.avgWinInr.toLocaleString('en-IN')}</span>{' '}
+                      <span className="text-emerald-700">
+                        +₹{rep.avgWinInr.toLocaleString('en-IN')} ({formatSignedPct(avgWinPct)})
+                      </span>{' '}
                       /{' '}
-                      <span className="text-red-700">-₹{rep.avgLossInr.toLocaleString('en-IN')}</span>
+                      <span className="text-red-700">
+                        -₹{rep.avgLossInr.toLocaleString('en-IN')} ({formatSignedPct(avgLossPct)})
+                      </span>
                     </td>
                     <td
                       className={`py-3 px-4 text-right font-bold whitespace-nowrap ${
@@ -750,13 +821,13 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             </span>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-full sm:w-auto">
             {SCANNER_ORDER.map((name) => (
               <button
                 key={name}
                 type="button"
                 onClick={() => onSelectScanner(name)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex-1 sm:flex-initial px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   selectedScanner === name
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -768,7 +839,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <p className="text-xs text-slate-500">Total Trades &amp; Win Rate</p>
             <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
@@ -784,13 +855,16 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4">
-            <p className="text-xs text-slate-500">Net P&amp;L &amp; Option Points</p>
+            <p className="text-xs text-slate-500">Net P&amp;L &amp; Return % of Capital</p>
             <p
               className={`text-2xl font-bold font-mono tabular-nums mt-1 ${
                 activeReport.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
               }`}
             >
-              {formatInrSigned(activeReport.netInr)}
+              {formatInrSigned(activeReport.netInr)}{' '}
+              <span className="text-sm font-bold">
+                ({activeReport.roiPercent >= 0 ? '+' : ''}{activeReport.roiPercent}% Cap)
+              </span>
             </p>
             <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
               {activeReport.netPoints >= 0 ? '+' : ''}
@@ -811,7 +885,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4">
-            <p className="text-xs text-slate-500">Profit Factor &amp; Expectancy</p>
+            <p className="text-xs text-slate-500">Profit Factor &amp; Avg Win / Loss %</p>
             <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
               PF {activeReport.profitFactor.toFixed(2)}{' '}
               <span className="text-sm font-semibold text-blue-700">
@@ -819,8 +893,15 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               </span>
             </p>
             <p className="text-xs font-mono tabular-nums text-slate-600 mt-1">
-              Best {formatInrSigned(activeReport.bestTradeInr)} · Worst{' '}
-              {formatInrSigned(activeReport.worstTradeInr)}
+              Avg W{' '}
+              <span className="text-emerald-700 font-semibold">
+                {formatSignedPct(calcCapitalPct(activeReport.avgWinInr, activeReport.avgCapitalRequired))}
+              </span>{' '}
+              · Avg L{' '}
+              <span className="text-red-700 font-semibold">
+                {formatSignedPct(calcCapitalPct(-activeReport.avgLossInr, activeReport.avgCapitalRequired))}
+              </span>{' '}
+              · Best {formatInrSigned(activeReport.bestTradeInr)}
             </p>
           </div>
         </div>
@@ -849,89 +930,150 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             No trades triggered for {selectedScanner} in this 1-year window.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-4">Month</th>
-                  <th className="py-2.5 px-4 text-right">Trades</th>
-                  <th className="py-2.5 px-4 text-right">Wins / Losses</th>
-                  <th className="py-2.5 px-4 text-right">Win Rate</th>
-                  <th className="py-2.5 px-4 text-right">Net Option Pts</th>
-                  <th className="py-2.5 px-4 text-right">Net P&amp;L (₹)</th>
-                  <th className="py-2.5 px-4 text-right">Monthly Max DD</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">
-                {activeReport.monthlyBreakdown.map((m) => (
-                  <tr key={m.month} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-sans font-semibold text-slate-900">
-                      {m.month}
+          <>
+            {/* Mobile Stacked Cards: Month-by-Month */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {activeReport.monthlyBreakdown.map((m) => {
+                const mCapPct = calcCapitalPct(m.netInr, activeReport.avgCapitalRequired);
+                return (
+                  <div key={`mob-m-${m.month}`} className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">{m.month}</span>
+                      <span
+                        className={`font-mono tabular-nums font-bold ${
+                          m.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {formatInrSigned(m.netInr)} ({formatSignedPct(mCapPct)})
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 font-mono tabular-nums text-[11px] text-slate-600">
+                      <span>
+                        {m.trades} tr · <span className="text-emerald-700">{m.wins}W</span>/
+                        <span className="text-red-700">{m.losses}L</span> ({m.winRate}%)
+                      </span>
+                      <span>
+                        {m.netPoints >= 0 ? '+' : ''}
+                        {m.netPoints.toFixed(1)}p · DD{' '}
+                        <span className="text-red-700">-{formatInrPlain(m.maxDrawdownInr)}</span>
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 text-xs font-mono tabular-nums font-bold">
+                <span className="font-sans text-slate-900">1Y Total ({monthTotals.winRate}% W)</span>
+                <span className={monthTotals.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                  {formatInrSigned(monthTotals.netInr)} (
+                  {formatSignedPct(calcCapitalPct(monthTotals.netInr, activeReport.avgCapitalRequired))})
+                </span>
+              </div>
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Month</th>
+                    <th className="py-2.5 px-4 text-right">Trades</th>
+                    <th className="py-2.5 px-4 text-right">Wins / Losses</th>
+                    <th className="py-2.5 px-4 text-right">Win Rate</th>
+                    <th className="py-2.5 px-4 text-right">Net Option Pts</th>
+                    <th className="py-2.5 px-4 text-right">Net P&amp;L (₹)</th>
+                    <th className="py-2.5 px-4 text-right">Return % (Cap)</th>
+                    <th className="py-2.5 px-4 text-right">Monthly Max DD</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">
+                  {activeReport.monthlyBreakdown.map((m) => {
+                    const mCapPct = calcCapitalPct(m.netInr, activeReport.avgCapitalRequired);
+                    return (
+                      <tr key={m.month} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-sans font-semibold text-slate-900">
+                          {m.month}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-slate-700">{m.trades}</td>
+                        <td className="py-2.5 px-4 text-right text-slate-700">
+                          <span className="text-emerald-700">{m.wins}W</span> /{' '}
+                          <span className="text-red-700">{m.losses}L</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-semibold text-slate-900">
+                          {m.winRate}%
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-semibold ${
+                            m.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {m.netPoints >= 0 ? '+' : ''}
+                          {m.netPoints.toFixed(1)}p
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-bold ${
+                            m.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatInrSigned(m.netInr)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-bold ${
+                            mCapPct >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatSignedPct(mCapPct)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-red-700">
+                          -{formatInrPlain(m.maxDrawdownInr)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-slate-200 bg-slate-50 text-xs font-mono tabular-nums font-bold">
+                    <td className="py-2.5 px-4 font-sans text-slate-900">1-Year Total</td>
+                    <td className="py-2.5 px-4 text-right text-slate-900">
+                      {monthTotals.trades}
                     </td>
-                    <td className="py-2.5 px-4 text-right text-slate-700">{m.trades}</td>
-                    <td className="py-2.5 px-4 text-right text-slate-700">
-                      <span className="text-emerald-700">{m.wins}W</span> /{' '}
-                      <span className="text-red-700">{m.losses}L</span>
+                    <td className="py-2.5 px-4 text-right">
+                      <span className="text-emerald-700">{monthTotals.wins}W</span> /{' '}
+                      <span className="text-red-700">{monthTotals.losses}L</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-semibold text-slate-900">
-                      {m.winRate}%
+                    <td className="py-2.5 px-4 text-right text-slate-900">
+                      {monthTotals.winRate}%
                     </td>
                     <td
-                      className={`py-2.5 px-4 text-right font-semibold ${
-                        m.netPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      className={`py-2.5 px-4 text-right ${
+                        monthTotals.netPts >= 0 ? 'text-emerald-700' : 'text-red-700'
                       }`}
                     >
-                      {m.netPoints >= 0 ? '+' : ''}
-                      {m.netPoints.toFixed(1)}p
+                      {monthTotals.netPts >= 0 ? '+' : ''}
+                      {monthTotals.netPts.toFixed(1)}p
                     </td>
                     <td
-                      className={`py-2.5 px-4 text-right font-bold ${
-                        m.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      className={`py-2.5 px-4 text-right ${
+                        monthTotals.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
                       }`}
                     >
-                      {formatInrSigned(m.netInr)}
+                      {formatInrSigned(monthTotals.netInr)}
+                    </td>
+                    <td
+                      className={`py-2.5 px-4 text-right ${
+                        monthTotals.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {formatSignedPct(
+                        calcCapitalPct(monthTotals.netInr, activeReport.avgCapitalRequired)
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right text-red-700">
-                      -{formatInrPlain(m.maxDrawdownInr)}
+                      Peak -₹{activeReport.maxDrawdownInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t border-slate-200 bg-slate-50 text-xs font-mono tabular-nums font-bold">
-                  <td className="py-2.5 px-4 font-sans text-slate-900">1-Year Total</td>
-                  <td className="py-2.5 px-4 text-right text-slate-900">
-                    {monthTotals.trades}
-                  </td>
-                  <td className="py-2.5 px-4 text-right">
-                    <span className="text-emerald-700">{monthTotals.wins}W</span> /{' '}
-                    <span className="text-red-700">{monthTotals.losses}L</span>
-                  </td>
-                  <td className="py-2.5 px-4 text-right text-slate-900">
-                    {monthTotals.winRate}%
-                  </td>
-                  <td
-                    className={`py-2.5 px-4 text-right ${
-                      monthTotals.netPts >= 0 ? 'text-emerald-700' : 'text-red-700'
-                    }`}
-                  >
-                    {monthTotals.netPts >= 0 ? '+' : ''}
-                    {monthTotals.netPts.toFixed(1)}p
-                  </td>
-                  <td
-                    className={`py-2.5 px-4 text-right ${
-                      monthTotals.netInr >= 0 ? 'text-emerald-700' : 'text-red-700'
-                    }`}
-                  >
-                    {formatInrSigned(monthTotals.netInr)}
-                  </td>
-                  <td className="py-2.5 px-4 text-right text-red-700">
-                    Peak -₹{activeReport.maxDrawdownInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                </tfoot>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -991,81 +1133,156 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             No trades match this filter in the 1-year window. Try toggling the Market Regime Gate or filter above.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-3">#</th>
-                  <th className="py-2.5 px-3">Entry Time</th>
-                  <th className="py-2.5 px-3">Exit Time</th>
-                  <th className="py-2.5 px-3">ATM Strike / Spot</th>
-                  <th className="py-2.5 px-3 text-right">Capital Req.</th>
-                  <th className="py-2.5 px-3 text-right">Opt Entry</th>
-                  <th className="py-2.5 px-3 text-right">SL / Exit TSL</th>
-                  <th className="py-2.5 px-3 text-right">Target</th>
-                  <th className="py-2.5 px-3 text-right">Opt Exit</th>
-                  <th className="py-2.5 px-3">Exit Reason</th>
-                  <th className="py-2.5 px-3 text-right">P&amp;L (Pts / ₹)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {displayedTrades.map((t) => (
-                  <tr key={`${t.tradeNo}-${t.entryTime}`} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
-                      {t.tradeNo}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
-                      {t.entryTime}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                      {t.exitTime}
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <span
-                          className={`font-semibold ${
-                            t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
+          <>
+            {/* Mobile Stacked Trade Ledger Cards */}
+            <div className="md:hidden divide-y divide-slate-200">
+              {displayedTrades.map((t) => {
+                const pnlPct = calcCapitalPct(t.pnlInr, t.capitalRequired);
+                const tgtPct = calcCapitalPct(t.optionTargetPrice - t.estPremium, t.estPremium);
+                const slPct = calcCapitalPct(t.optionInitialSl - t.estPremium, t.estPremium);
+                return (
+                  <div key={`mob-tr-${t.tradeNo}-${t.entryTime}`} className="p-3.5 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] text-slate-500">#{t.tradeNo}</span>
+                          <span
+                            className={`font-bold truncate ${
+                              t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {t.fyersSymbol}
+                          </span>
+                          <CopyStrikeButton copyText={t.fyersSymbol} />
+                        </div>
+                        <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                          {t.entryTime} → {t.exitTime}
+                        </p>
+                      </div>
+                      <div className="text-right font-mono tabular-nums shrink-0">
+                        <p
+                          className={`font-extrabold ${
+                            t.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
                           }`}
                         >
-                          {t.fyersSymbol}
-                        </span>
-                        <CopyStrikeButton copyText={t.fyersSymbol} />
+                          {formatInrSigned(t.pnlInr)} ({formatSignedPct(pnlPct)})
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {t.pnlPoints >= 0 ? '+' : ''}{t.pnlPoints.toFixed(1)}p · {t.exitReason}
+                        </p>
                       </div>
-                      <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
-                        Spot {t.entrySpot.toFixed(0)} → {t.exitSpot.toFixed(0)}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
-                      ₹{t.estPremium.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                      ₹{t.optionInitialSl.toFixed(1)} / ₹{t.optionTrailingSlExit.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      ₹{t.optionTargetPrice.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
-                      ₹{t.optionExitPrice.toFixed(1)}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
-                      {t.exitReason}
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                        t.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
-                      }`}
-                    >
-                      {t.pnlPoints >= 0 ? '+' : ''}
-                      {t.pnlPoints.toFixed(1)}p ({formatInrSigned(t.pnlInr)})
-                    </td>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 font-mono tabular-nums text-[11px]">
+                      <div>
+                        <p className="text-slate-500">Entry / Exit</p>
+                        <p className="font-semibold text-slate-900">
+                          ₹{t.estPremium.toFixed(1)} → ₹{t.optionExitPrice.toFixed(1)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">SL / Tgt (% Cap)</p>
+                        <p className="font-semibold">
+                          <span className="text-red-700">{formatSignedPct(slPct)}</span> /{' '}
+                          <span className="text-emerald-700">{formatSignedPct(tgtPct)}</span>
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-slate-500">Cap Req</p>
+                        <p className="font-semibold text-slate-900">
+                          ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-3">#</th>
+                    <th className="py-2.5 px-3">Entry Time</th>
+                    <th className="py-2.5 px-3">Exit Time</th>
+                    <th className="py-2.5 px-3">ATM Strike / Spot</th>
+                    <th className="py-2.5 px-3 text-right">Capital Req.</th>
+                    <th className="py-2.5 px-3 text-right">Opt Entry</th>
+                    <th className="py-2.5 px-3 text-right">SL / Exit TSL</th>
+                    <th className="py-2.5 px-3 text-right">Target (% Cap)</th>
+                    <th className="py-2.5 px-3 text-right">Opt Exit</th>
+                    <th className="py-2.5 px-3">Exit Reason</th>
+                    <th className="py-2.5 px-3 text-right">P&amp;L (Pts / ₹ / % Cap)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {displayedTrades.map((t) => {
+                    const pnlPct = calcCapitalPct(t.pnlInr, t.capitalRequired);
+                    const tgtPct = calcCapitalPct(t.optionTargetPrice - t.estPremium, t.estPremium);
+                    return (
+                      <tr key={`${t.tradeNo}-${t.entryTime}`} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500">
+                          {t.tradeNo}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
+                          {t.entryTime}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {t.exitTime}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span
+                              className={`font-semibold ${
+                                t.direction === 'CE' ? 'text-emerald-700' : 'text-red-700'
+                              }`}
+                            >
+                              {t.fyersSymbol}
+                            </span>
+                            <CopyStrikeButton copyText={t.fyersSymbol} />
+                          </div>
+                          <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
+                            Spot {t.entrySpot.toFixed(0)} → {t.exitSpot.toFixed(0)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                          ₹{t.estPremium.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          ₹{t.optionInitialSl.toFixed(1)} / ₹{t.optionTrailingSlExit.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 whitespace-nowrap">
+                          ₹{t.optionTargetPrice.toFixed(1)}{' '}
+                          <span className="text-[11px]">({formatSignedPct(tgtPct)})</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
+                          ₹{t.optionExitPrice.toFixed(1)}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                          {t.exitReason}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                            t.pnlPoints >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatInrSigned(t.pnlInr)} ({formatSignedPct(pnlPct)})
+                          <span className="block text-[11px] font-normal">
+                            {t.pnlPoints >= 0 ? '+' : ''}
+                            {t.pnlPoints.toFixed(1)}p
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

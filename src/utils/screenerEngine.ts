@@ -4159,4 +4159,21 @@ export function runMultiScannerSixMonthBacktest(
   };
 }
 
+export function calcCapitalPct(
+  deltaValue: number,
+  baseCapitalOrEntry: number
+): number {
+  if (
+    !Number.isFinite(deltaValue) ||
+    !Number.isFinite(baseCapitalOrEntry) ||
+    baseCapitalOrEntry <= 0
+  ) {
+    return 0;
+  }
+  return Number(((deltaValue / baseCapitalOrEntry) * 100).toFixed(1));
+}
 
+export function formatSignedPct(pct: number): string {
+  const safe = Number.isFinite(pct) ? pct : 0;
+  return `${safe >= 0 ? '+' : ''}${safe.toFixed(1)}%`;
+}

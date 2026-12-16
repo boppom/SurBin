@@ -3,9 +3,11 @@ import { BellRing, Clock, RefreshCw } from 'lucide-react';
 import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
   buildTodayTradesForScanner,
+  calcCapitalPct,
   calculateRsiWmaOptionRisk,
   computeOptionBars,
   formatFyersOptionSymbol,
+  formatSignedPct,
   scanBtstScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -349,16 +351,16 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             <p className="text-xs text-slate-600">{scan.reason}</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Compact Aligned Weekly Expiry Switcher */}
-            <div className="inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-xs">
+            <div className="grid grid-cols-2 sm:inline-flex items-center p-0.5 bg-white border border-slate-300 rounded-lg font-mono tabular-nums text-xs w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => {
                   onChangeConfig({ ...config, expiryWeekOffset: 0 });
                   if (!liveChainByWeek[0]) onSyncLiveMarket(0);
                 }}
-                className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-2 sm:py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
                   config.expiryWeekOffset === 0
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -373,7 +375,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
                   onChangeConfig({ ...config, expiryWeekOffset: 1 });
                   if (!liveChainByWeek[1]) onSyncLiveMarket(1);
                 }}
-                className={`px-2.5 py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-2 sm:py-1.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
                   config.expiryWeekOffset === 1
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -422,8 +424,8 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
             <span>
-              SL ₹{btstRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
-              {btstRisk.optionTargetValue.toFixed(2)}
+              SL ₹{btstRisk.optionSlValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(-btstRisk.optionRiskPts, contract.estimatedPremium))}) · 1:2 Tgt ₹
+              {btstRisk.optionTargetValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(btstRisk.optionRewardPts, contract.estimatedPremium))})
             </span>
           </div>
         )}
@@ -440,19 +442,19 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
             <span>
-              SL ₹{btstRisk.optionSlValue.toFixed(2)} · 1:2 Tgt ₹
-              {btstRisk.optionTargetValue.toFixed(2)}
+              SL ₹{btstRisk.optionSlValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(-btstRisk.optionRiskPts, contract.estimatedPremium))}) · 1:2 Tgt ₹
+              {btstRisk.optionTargetValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(btstRisk.optionRewardPts, contract.estimatedPremium))})
             </span>
           </div>
         )}
 
         {/* Numeric Trade Levels Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
-          <div className="bg-white border border-slate-200 rounded-lg p-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div className="bg-white border border-slate-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-medium text-slate-500">
               ATM Entry &amp; Cap (Lot {config.lotSize})
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-blue-700 mt-0.5">
               ₹{contract.estimatedPremium.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
@@ -461,12 +463,15 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-red-200 rounded-lg p-3">
+          <div className="bg-white border border-red-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-red-700">
               BTST SL (Candle {activeSide === 'CE' ? 'Low' : 'High'})
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
-              ₹{btstRisk.optionSlValue.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-red-700 mt-0.5">
+              ₹{btstRisk.optionSlValue.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(-btstRisk.optionRiskPts, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               Spot SL {scan.spotSl.toFixed(1)} (-₹
@@ -477,25 +482,30 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-amber-200 rounded-lg p-3">
+          <div className="bg-white border border-amber-200 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-amber-800">
               1:1 Cross → TSL (0.5R)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-amber-700 mt-0.5">
-              ₹{btstRisk.optionTslAt1R.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-amber-700 mt-0.5">
+              ₹{btstRisk.optionTslAt1R.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(btstRisk.optionRiskPts * 0.5, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              At 1:1 (₹{btstRisk.optionOneToOneValue.toFixed(1)} / {spotOneToOne}) → Spot{' '}
-              {spotTslAt1R}
+              At 1:1 ₹{btstRisk.optionOneToOneValue.toFixed(1)} ({formatSignedPct(calcCapitalPct(btstRisk.optionRiskPts, contract.estimatedPremium))}) · {spotTslAt1R}
             </p>
           </div>
 
-          <div className="bg-white border border-amber-300 rounded-lg p-3">
+          <div className="bg-white border border-amber-300 rounded-lg p-2.5 sm:p-3">
             <p className="text-[11px] font-semibold text-amber-900">
               1:2 Reached → TSL (1.5R)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-amber-800 mt-0.5">
-              ₹{btstRisk.optionTslAt2R.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-amber-800 mt-0.5">
+              ₹{btstRisk.optionTslAt2R.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(btstRisk.optionRiskPts * 1.5, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               Spot {spotTslAt2R} · Locks +₹
@@ -505,12 +515,15 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             </p>
           </div>
 
-          <div className="bg-white border border-emerald-200 rounded-lg p-3 col-span-2 md:col-span-1">
+          <div className="bg-white border border-emerald-200 rounded-lg p-2.5 sm:p-3 col-span-2 sm:col-span-2 lg:col-span-1">
             <p className="text-[11px] font-semibold text-emerald-700">
               Target (1:2 R:R / Morning)
             </p>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
-              ₹{btstRisk.optionTargetValue.toFixed(2)}
+            <p className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-0.5">
+              ₹{btstRisk.optionTargetValue.toFixed(2)}{' '}
+              <span className="text-xs font-bold">
+                ({formatSignedPct(calcCapitalPct(btstRisk.optionRewardPts, contract.estimatedPremium))})
+              </span>
             </p>
             <p className="text-[11px] font-mono text-slate-600">
               Spot {scan.spotTarget.toFixed(1)} (+₹
