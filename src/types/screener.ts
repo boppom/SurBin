@@ -436,6 +436,7 @@ export interface TrendTransitionEvent {
 
 export type AlertSourceTag =
   | 'TREND'
+  | 'DIVERSION'
   | 'EMA+ST'
   | 'Keltner (50,1)'
   | 'RSI(4)/WMA(21)'
@@ -444,13 +445,87 @@ export type AlertSourceTag =
 export interface AlertFeedItem {
   id: string;
   source: AlertSourceTag;
-  kind: 'trend_bull' | 'trend_bear' | 'trend_sideways' | 'armed' | 'entry';
+  kind: 'trend_bull' | 'trend_bear' | 'trend_sideways' | 'armed' | 'entry' | 'diversion';
   direction: 'CE' | 'PE' | 'SIDEWAYS';
   timestamp: string;
   title: string;
   detail: string;
   strikeLabel?: string;
   tabTarget?: 'screener' | 'keltner' | 'rsi_wma' | 'btst';
+}
+
+export type IndexColorState = 'GREEN' | 'RED' | 'FLAT';
+
+export type DiversionState =
+  | 'NIFTY_GREEN_BNF_RED'
+  | 'NIFTY_RED_BNF_GREEN'
+  | 'BOTH_GREEN'
+  | 'BOTH_RED'
+  | 'FLAT';
+
+export interface IndexTickPoint {
+  ts: number;
+  dayKey: string;
+  hhmm: string;
+  niftySpot: number;
+  niftyChange: number;
+  niftyChangePct: number;
+  niftyColor: IndexColorState;
+  bankNiftySpot: number;
+  bankNiftyChange: number;
+  bankNiftyChangePct: number;
+  bankNiftyColor: IndexColorState;
+  diversionState: DiversionState;
+  isDivergent: boolean;
+}
+
+export interface DiversionSegment {
+  fromTime: string;
+  toTime: string;
+  state: DiversionState;
+  isDivergent: boolean;
+  tickCount: number;
+  startNifty: number;
+  startNiftyPct: number;
+  startBankNifty: number;
+  startBankNiftyPct: number;
+  endNifty: number;
+  endNiftyPct: number;
+  endBankNifty: number;
+  endBankNiftyPct: number;
+}
+
+export interface IndexDiversionDaySummary {
+  dayKey: string;
+  label: string;
+  isToday: boolean;
+  niftyPrevClose: number;
+  bankNiftyPrevClose: number;
+  niftyCloseOrLive: number;
+  bankNiftyCloseOrLive: number;
+  niftyChange: number;
+  niftyChangePct: number;
+  bankNiftyChange: number;
+  bankNiftyChangePct: number;
+  niftyColor: IndexColorState;
+  bankNiftyColor: IndexColorState;
+  totalTicks: number;
+  diversionTicks: number;
+  niftyGreenBnfRedTicks: number;
+  niftyRedBnfGreenTicks: number;
+  hadDiversion: boolean;
+  closedInDiversion: boolean;
+  currentOrCloseState: DiversionState;
+  segments: DiversionSegment[];
+  ticks: IndexTickPoint[];
+}
+
+export interface IndexDivergencePayload {
+  ok: boolean;
+  source: string;
+  lastUpdatedIst: string;
+  latestTick: IndexTickPoint | null;
+  days: IndexDiversionDaySummary[];
 }
 
 

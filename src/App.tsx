@@ -43,6 +43,7 @@ import { CandlestickChart } from './components/CandlestickChart';
 import { ChartMappingView } from './components/ChartMappingView';
 import { CodeViewer } from './components/CodeViewer';
 import { CopyStrikeButton } from './components/CopyStrikeButton';
+import { IndexDivergenceCard } from './components/IndexDivergenceCard';
 import { KeltnerScannerView } from './components/KeltnerScannerView';
 import { MarketRegimeBanner } from './components/MarketRegimeBanner';
 import { OptionStrikeChart } from './components/OptionStrikeChart';
@@ -54,6 +55,7 @@ import {
   AlertOrder,
   AlertSourceTag,
   Candle,
+  IndexDivergencePayload,
   PythonFileItem,
   ScannerBacktestName,
   SpotRegimeLabel,
@@ -137,6 +139,7 @@ export type AlertSoundChannel =
   | 'TREND_BULLISH'
   | 'TREND_BEARISH'
   | 'TREND_SIDEWAYS'
+  | 'DIVERGENCE'
   | 'EMA_ST'
   | 'KELTNER'
   | 'RSI_WMA'
@@ -293,6 +296,12 @@ function playAlertSound(
         scheduleNote(freqs[0], 0.0, 0.16, 0.5, 'triangle', 'sine', 2);
         scheduleNote(freqs[1], 0.18, 0.26, 0.54, 'triangle', 'sine', 2);
       }
+    } else if (channel === 'DIVERGENCE') {
+      // Alternating split-tone pulse -> NIFTY 50 vs BANK NIFTY Diversion Alert
+      const pair = isBull ? [783.99, 523.25] : [523.25, 783.99];
+      scheduleNote(pair[0], 0.0, 0.14, 0.52, 'square', 'triangle', 1);
+      scheduleNote(pair[1], 0.16, 0.14, 0.52, 'square', 'triangle', 1);
+      scheduleNote(pair[0], 0.32, 0.26, 0.58, 'triangle', 'sine', 2);
     }
 
     if (spokenText) {
@@ -374,6 +383,10 @@ export default function App() {
   const lastBtstArmedKeyRef = useRef<string>('');
   const lastTrendRegimeRef = useRef<SpotRegimeLabel | ''>('');
   const lastTrendTransitionIdRef = useRef<string>('');
+  const lastDiversionKeyRef = useRef<string>('');
+  const [indexDivergence, setIndexDivergence] = useState<IndexDivergencePayload | null>(null);
+  const [divergenceLoading, setDivergenceLoading] = useState(false);
+  const [divergenceError, setDivergenceError] = useState<string | null>(null);
   const [alertFeed, setAlertFeed] = useState<AlertFeedItem[]>([]);
 
   const [armedAlert, setArmedAlert] = useState<{
@@ -954,10 +967,92 @@ export default function App() {
     ) => Promise<void>
   >(async () => {});
 
+  const fetchIndexDivergence = async (options?: {
+    silent?: boolean;
+    initialLoad?: boolean;
+  }) => {
+    if (!options?.silent) {
+      setDivergenceLoading(true);
+      setDivergenceError(null);
+    }
+    try {
+      const resp = await fetch('/api/index-divergence');
+      const payload = (await resp.json()) as IndexDivergencePayload & { error?: string };
+      if (!resp.ok || !payload.ok) {
+        throw new Error(payload.error ?? 'Failed to load index divergence');
+      }
+      setIndexDivergence(payload);
+      setDivergenceError(null);
+
+      const latestTick = payload.latestTick;
+      if (latestTick) {
+        const divKey = `${latestTick.dayKey}|${latestTick.diversionState}`;
+        const buildDivItem = (): AlertFeedItem => {
+          const label =
+            latestTick.diversionState === 'NIFTY_GREEN_BNF_RED'
+              ? 'NIFTY GREEN / BANK NIFTY RED'
+              : 'NIFTY RED / BANK NIFTY GREEN';
+          return {
+            id: `DIV|${latestTick.dayKey}|${latestTick.hhmm}|${latestTick.diversionState}`,
+            source: 'DIVERSION',
+            kind: 'diversion',
+            direction: latestTick.niftyColor === 'GREEN' ? 'CE' : 'PE',
+            timestamp: `${latestTick.hhmm} IST`,
+            title: `INDEX DIVERSION · ${label}`,
+            detail: `NIFTY ${latestTick.niftySpot.toFixed(2)} (${latestTick.niftyChangePct >= 0 ? '+' : ''}${latestTick.niftyChangePct.toFixed(2)}%) vs BNF ${latestTick.bankNiftySpot.toFixed(2)} (${latestTick.bankNiftyChangePct >= 0 ? '+' : ''}${latestTick.bankNiftyChangePct.toFixed(2)}%)`,
+            tabTarget: 'screener',
+          };
+        };
+
+        if (options?.initialLoad && lastDiversionKeyRef.current === '') {
+          lastDiversionKeyRef.current = divKey;
+          if (latestTick.isDivergent) {
+            const divItem = buildDivItem();
+            setAlertFeed((prev) => {
+              if (prev.some((p) => p.id === divItem.id)) return prev;
+              return [divItem, ...prev].slice(0, 20);
+            });
+          }
+        } else if (divKey !== lastDiversionKeyRef.current) {
+          lastDiversionKeyRef.current = divKey;
+          if (latestTick.isDivergent) {
+            const divItem = buildDivItem();
+            setAlertFeed((prev) => {
+              if (prev.some((p) => p.id === divItem.id)) return prev;
+              return [divItem, ...prev].slice(0, 20);
+            });
+            if (soundEnabled && !options?.initialLoad) {
+              const spoken = voiceEnabled
+                ? `Index diversion alert: Nifty ${latestTick.niftyColor === 'GREEN' ? 'green' : 'red'}, Bank Nifty ${latestTick.bankNiftyColor === 'GREEN' ? 'green' : 'red'}`
+                : undefined;
+              playAlertSound(
+                'DIVERGENCE',
+                latestTick.niftyColor === 'GREEN',
+                'entry',
+                spoken
+              );
+            }
+          }
+        }
+      }
+    } catch (err) {
+      if (!options?.silent) {
+        setDivergenceError(
+          err instanceof Error ? err.message : 'Unable to fetch NIFTY vs BANK NIFTY ticks'
+        );
+      }
+    } finally {
+      if (!options?.silent) {
+        setDivergenceLoading(false);
+      }
+    }
+  };
+
   const handleSyncLiveMarket = async (
     weekOffsetOverride?: number,
     options?: { silent?: boolean; initialLoad?: boolean }
   ) => {
+    void fetchIndexDivergence(options);
     const expIdx = weekOffsetOverride ?? config.expiryWeekOffset;
     const otherIdx = expIdx === 0 ? 1 : 0;
     setSyncingLive(true);
@@ -2777,6 +2872,20 @@ export default function App() {
                   >
                     BTST 3:15 (Closing Bell)
                   </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playAlertSound(
+                        'DIVERGENCE',
+                        false,
+                        'entry',
+                        voiceEnabled ? 'Index diversion alert: Nifty red, Bank Nifty green' : undefined
+                      )
+                    }
+                    className="px-2 py-1 font-semibold rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Diversion (N vs B)
+                  </button>
                 </div>
               )}
 
@@ -2800,6 +2909,7 @@ export default function App() {
                           : item.kind === 'trend_bear'
                             ? 'bg-red-700 text-white'
                             : 'bg-amber-700 text-white',
+                      DIVERSION: 'bg-amber-700 text-white',
                       'EMA+ST': 'bg-slate-800 text-white',
                       'Keltner (50,1)': 'bg-blue-700 text-white',
                       'RSI(4)/WMA(21)': 'bg-violet-700 text-white',
@@ -2837,6 +2947,13 @@ export default function App() {
                 </div>
               )}
 
+              <IndexDivergenceCard
+                data={indexDivergence}
+                loading={divergenceLoading}
+                error={divergenceError}
+                onRefresh={() => void fetchIndexDivergence({ silent: false })}
+              />
+
               <MarketRegimeBanner
                 assessment={spotRegime}
                 gateEnabled={regimeGateEnabled}
@@ -2853,6 +2970,7 @@ export default function App() {
                       : topAlert.kind === 'trend_bear'
                         ? 'bg-red-700 text-white'
                         : 'bg-amber-700 text-white',
+                  DIVERSION: 'bg-amber-700 text-white',
                   'EMA+ST': 'bg-slate-900 text-white',
                   'Keltner (50,1)': 'bg-blue-700 text-white',
                   'RSI(4)/WMA(21)': 'bg-violet-700 text-white',
