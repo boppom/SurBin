@@ -673,7 +673,13 @@ async function startServer() {
     }
   });
 
+  let divergenceCache: { ts: number; payload: Record<string, unknown> } | null = null;
+
   app.get('/api/index-divergence', async (_req, res) => {
+    const nowMs = Date.now();
+    if (divergenceCache && nowMs - divergenceCache.ts < 10_000) {
+      return res.json(divergenceCache.payload);
+    }
     try {
       const headers = {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
@@ -996,7 +1002,7 @@ async function startServer() {
         hour12: false,
       }).format(new Date())} IST`;
 
-      res.json({
+      const payload = {
         ok: true,
         source:
           gNiftyRows.length > 0 || gBnfRows.length > 0
@@ -1005,8 +1011,13 @@ async function startServer() {
         lastUpdatedIst,
         latestTick,
         days: newestFirst,
-      });
+      };
+      divergenceCache = { ts: Date.now(), payload };
+      res.json(payload);
     } catch (err) {
+      if (divergenceCache) {
+        return res.json(divergenceCache.payload);
+      }
       res.status(502).json({
         ok: false,
         error:

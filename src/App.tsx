@@ -971,16 +971,48 @@ export default function App() {
     silent?: boolean;
     initialLoad?: boolean;
   }) => {
-    if (!options?.silent) {
+    const showLoading = !options?.silent || !indexDivergence;
+    if (showLoading) {
       setDivergenceLoading(true);
+    }
+    if (!options?.silent) {
       setDivergenceError(null);
     }
     try {
-      const resp = await fetch('/api/index-divergence');
-      const payload = (await resp.json()) as IndexDivergencePayload & { error?: string };
-      if (!resp.ok || !payload.ok) {
-        throw new Error(payload.error ?? 'Failed to load index divergence');
+      let payload: (IndexDivergencePayload & { error?: string }) | null = null;
+      let lastErr: Error | null = null;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const resp = await fetch(`/api/index-divergence?t=${Date.now()}`, {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          });
+          const rawText = await resp.text();
+          const trimmed = rawText.trim();
+          if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+            throw new Error(
+              `Feed gateway returned non-JSON response (HTTP ${resp.status}). Please retry in a moment.`
+            );
+          }
+          const parsed = JSON.parse(trimmed) as IndexDivergencePayload & { error?: string };
+          if (!resp.ok || !parsed.ok) {
+            throw new Error(parsed.error ?? `Index divergence feed returned HTTP ${resp.status}`);
+          }
+          payload = parsed;
+          break;
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error('Unable to load index divergence');
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+          }
+        }
       }
+
+      if (!payload) {
+        throw lastErr ?? new Error('Unable to load index divergence');
+      }
+
       setIndexDivergence(payload);
       setDivergenceError(null);
 
@@ -1036,15 +1068,13 @@ export default function App() {
         }
       }
     } catch (err) {
-      if (!options?.silent) {
+      if (!options?.silent || !indexDivergence) {
         setDivergenceError(
           err instanceof Error ? err.message : 'Unable to fetch NIFTY vs BANK NIFTY ticks'
         );
       }
     } finally {
-      if (!options?.silent) {
-        setDivergenceLoading(false);
-      }
+      setDivergenceLoading(false);
     }
   };
 
