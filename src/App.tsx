@@ -2947,19 +2947,21 @@ export default function App() {
                 </div>
               )}
 
-              <IndexDivergenceCard
-                data={indexDivergence}
-                loading={divergenceLoading}
-                error={divergenceError}
-                onRefresh={() => void fetchIndexDivergence({ silent: false })}
-              />
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch">
+                <IndexDivergenceCard
+                  data={indexDivergence}
+                  loading={divergenceLoading}
+                  error={divergenceError}
+                  onRefresh={() => void fetchIndexDivergence({ silent: false })}
+                />
 
-              <MarketRegimeBanner
-                assessment={spotRegime}
-                gateEnabled={regimeGateEnabled}
-                onToggleGate={() => setRegimeGateEnabled((v) => !v)}
-                trendTransitions={todayTrendTransitions}
-              />
+                <MarketRegimeBanner
+                  assessment={spotRegime}
+                  gateEnabled={regimeGateEnabled}
+                  onToggleGate={() => setRegimeGateEnabled((v) => !v)}
+                  trendTransitions={todayTrendTransitions}
+                />
+              </div>
 
               {alertFeed.length > 0 && (() => {
                 const topAlert = alertFeed[0];

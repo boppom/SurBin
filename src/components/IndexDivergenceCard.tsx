@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -61,20 +61,10 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
   onRefresh,
 }) => {
   const days = data?.days ?? [];
-  const [selectedDayKey, setSelectedDayKey] = useState<string>('');
   const [showTickLog, setShowTickLog] = useState<boolean>(false);
   const [tickFilter, setTickFilter] = useState<'DIVERSION' | 'ALL'>('DIVERSION');
 
-  useEffect(() => {
-    if (days.length > 0 && !days.some((d) => d.dayKey === selectedDayKey)) {
-      setSelectedDayKey(days[0].dayKey);
-    }
-  }, [days, selectedDayKey]);
-
-  const selectedDay: IndexDiversionDaySummary | null = useMemo(() => {
-    if (days.length === 0) return null;
-    return days.find((d) => d.dayKey === selectedDayKey) ?? days[0];
-  }, [days, selectedDayKey]);
+  const selectedDay: IndexDiversionDaySummary | null = days[0] ?? null;
 
   const activeDaySummary = days[0] ?? null;
   const liveTick = data?.latestTick ?? null;
@@ -144,329 +134,216 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
 
   return (
     <section
-      aria-label="NIFTY 50 vs BANK NIFTY 5-Day Spot Divergence Monitor"
-      className={`rounded-lg border p-3 sm:p-4 space-y-3 ${containerTone}`}
+      aria-label="NIFTY 50 vs BANK NIFTY Current Day Spot Divergence Monitor"
+      className={`rounded-lg border p-3 space-y-2.5 h-full flex flex-col justify-between ${containerTone}`}
     >
-      {/* Top Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono font-bold whitespace-nowrap ${
-              isLiveDivergent
-                ? 'bg-amber-700 text-white'
-                : liveTick?.diversionState === 'BOTH_GREEN'
-                  ? 'bg-emerald-700 text-white'
-                  : liveTick?.diversionState === 'BOTH_RED'
-                    ? 'bg-red-700 text-white'
-                    : 'bg-slate-700 text-white'
-            }`}
-          >
-            {isLiveDivergent ? (
-              <AlertTriangle className="w-3.5 h-3.5" />
-            ) : (
-              <CheckCircle2 className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {liveTick
-                ? formatDiversionLabel(liveTick.diversionState)
-                : loading
-                  ? 'LOADING 5D TICKS'
-                  : 'INDEX DIVERSION'}
-            </span>
-          </span>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-semibold text-slate-900">
-              NIFTY 50 vs BANK NIFTY Diversion
-            </span>
-            <span className="text-slate-400" aria-hidden="true">
-              ·
-            </span>
-            <span className="font-mono tabular-nums text-slate-600">
-              Today + Last 4 Days (1m Spot vs Prev Close till 15:30)
-            </span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-            <span>{loading ? 'Syncing...' : 'Refresh Ticks'}</span>
-          </button>
-
-          {selectedDay && (
-            <button
-              type="button"
-              onClick={() => setShowTickLog((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span>{showTickLog ? 'Hide Tick Spot Log' : 'Tick-by-Tick Spot Log'}</span>
-              {showTickLog ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {error && !data && (
-        <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-center justify-between gap-2">
-          <span>Unable to load 5-day NIFTY vs BANK NIFTY spot ticks: {error}</span>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-red-300 rounded hover:bg-red-100 cursor-pointer whitespace-nowrap"
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
-      {loading && !data && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="h-20 rounded-md border border-slate-200 bg-white/90 animate-pulse"
-            />
-          ))}
-        </div>
-      )}
-
-      {/* Live / Latest Index Comparison Row */}
-      {activeDaySummary && liveTick && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono tabular-nums">
-          <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2">
-            <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span className="font-sans font-semibold text-slate-700">
-                NIFTY 50 Spot ({liveTick.hhmm} IST)
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 font-bold ${
-                  liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {liveTick.niftyColor === 'GREEN' ? (
-                  <TrendingUp className="w-3 h-3" />
-                ) : (
-                  <TrendingDown className="w-3 h-3" />
-                )}
-                <span>{liveTick.niftyColor}</span>
-              </span>
-            </div>
-            <p className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
-              ₹{liveTick.niftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              <span
-                className={`ml-2 text-xs font-bold ${
-                  liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {formatSignedNumber(liveTick.niftyChange)} ({formatSignedPct(liveTick.niftyChangePct)})
-              </span>
-            </p>
-            <p className="text-[11px] text-slate-500">
-              Prev Close ₹{activeDaySummary.niftyPrevClose.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </p>
-          </div>
-
-          <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2">
-            <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span className="font-sans font-semibold text-slate-700">
-                BANK NIFTY Spot ({liveTick.hhmm} IST)
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 font-bold ${
-                  liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {liveTick.bankNiftyColor === 'GREEN' ? (
-                  <TrendingUp className="w-3 h-3" />
-                ) : (
-                  <TrendingDown className="w-3 h-3" />
-                )}
-                <span>{liveTick.bankNiftyColor}</span>
-              </span>
-            </div>
-            <p className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
-              ₹{liveTick.bankNiftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              <span
-                className={`ml-2 text-xs font-bold ${
-                  liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
-                }`}
-              >
-                {formatSignedNumber(liveTick.bankNiftyChange)} ({formatSignedPct(liveTick.bankNiftyChangePct)})
-              </span>
-            </p>
-            <p className="text-[11px] text-slate-500">
-              Prev Close ₹{activeDaySummary.bankNiftyPrevClose.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </p>
-          </div>
-
-          <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2">
-            <div className="flex items-center justify-between text-[11px] text-slate-500">
-              <span className="font-sans font-semibold text-slate-700">
-                {activeDaySummary.label} Diversion Alert
-              </span>
-              <span className="text-slate-500">{data?.lastUpdatedIst}</span>
-            </div>
-            <p
-              className={`text-sm sm:text-base font-extrabold mt-0.5 ${
-                isLiveDivergent ? 'text-amber-700' : 'text-emerald-700'
+      <div className="space-y-2.5">
+        {/* Top Header Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono font-bold whitespace-nowrap ${
+                isLiveDivergent
+                  ? 'bg-amber-700 text-white'
+                  : liveTick?.diversionState === 'BOTH_GREEN'
+                    ? 'bg-emerald-700 text-white'
+                    : liveTick?.diversionState === 'BOTH_RED'
+                      ? 'bg-red-700 text-white'
+                      : 'bg-slate-700 text-white'
               }`}
             >
-              {activeDaySummary.diversionTicks} / {activeDaySummary.totalTicks} ticks in Alert
-            </p>
-            <p className="text-[11px] text-slate-600">
-              N+ / B-: {activeDaySummary.niftyGreenBnfRedTicks}m · N- / B+: {activeDaySummary.niftyRedBnfGreenTicks}m
-            </p>
+              {isLiveDivergent ? (
+                <AlertTriangle className="w-3.5 h-3.5" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {liveTick
+                  ? formatDiversionLabel(liveTick.diversionState)
+                  : loading
+                    ? 'LOADING TODAY TICKS'
+                    : 'INDEX DIVERSION'}
+              </span>
+            </span>
+
+            <span className="text-xs font-semibold text-slate-900">
+              Both Index &amp; Diversion
+            </span>
+            {data?.lastUpdatedIst && (
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                ({data.lastUpdatedIst})
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+              <span>{loading ? 'Syncing' : 'Refresh'}</span>
+            </button>
+
+            {selectedDay && (
+              <button
+                type="button"
+                onClick={() => setShowTickLog((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>{showTickLog ? 'Hide Ticks' : 'Tick Log'}</span>
+                {showTickLog ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
           </div>
         </div>
-      )}
 
-      {/* 5-Day Selector Strip (Today + Last 4 Days) */}
-      {days.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-          {days.map((day) => {
-            const isSelected = selectedDay?.dayKey === day.dayKey;
-            const nGreen = day.niftyColor === 'GREEN';
-            const bGreen = day.bankNiftyColor === 'GREEN';
-            return (
-              <button
-                key={day.dayKey}
-                type="button"
-                onClick={() => {
-                  setSelectedDayKey(day.dayKey);
-                  setShowTickLog(true);
-                }}
-                className={`text-left rounded-md border px-2.5 py-2 transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : day.hadDiversion
-                      ? 'bg-white/90 border-amber-300 hover:bg-amber-50/70 text-slate-900'
-                      : 'bg-white/90 border-slate-200 hover:bg-slate-50 text-slate-900'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1 text-[11px]">
-                  <span className="font-semibold truncate">{day.label}</span>
-                  <span
-                    className={`font-mono font-bold shrink-0 ${
-                      day.hadDiversion
-                        ? isSelected
-                          ? 'text-amber-300'
-                          : 'text-amber-700'
-                        : isSelected
-                          ? 'text-emerald-300'
-                          : 'text-slate-500'
-                    }`}
-                  >
-                    {day.hadDiversion
-                      ? `${day.diversionTicks}m Alert`
-                      : '0m Alert'}
-                  </span>
-                </div>
+        {error && !data && (
+          <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 flex items-center justify-between gap-2">
+            <span>Unable to load today&apos;s NIFTY vs BANK NIFTY spot ticks: {error}</span>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-red-300 rounded hover:bg-red-100 cursor-pointer whitespace-nowrap"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
-                <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums">
-                  <span
-                    className={
-                      isSelected
-                        ? nGreen
-                          ? 'text-emerald-300'
-                          : 'text-red-300'
-                        : nGreen
-                          ? 'text-emerald-700 font-semibold'
-                          : 'text-red-700 font-semibold'
-                    }
-                  >
-                    N {formatSignedPct(day.niftyChangePct)}
-                  </span>
-                  <span
-                    className={
-                      isSelected
-                        ? bGreen
-                          ? 'text-emerald-300'
-                          : 'text-red-300'
-                        : bGreen
-                          ? 'text-emerald-700 font-semibold'
-                          : 'text-red-700 font-semibold'
-                    }
-                  >
-                    B {formatSignedPct(day.bankNiftyChangePct)}
-                  </span>
-                </div>
+        {loading && !data && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {[0, 1].map((i) => (
+              <div
+                key={i}
+                className="h-20 rounded-md border border-slate-200 bg-white/90 animate-pulse"
+              />
+            ))}
+          </div>
+        )}
 
-                <p
-                  className={`mt-1 text-[10px] font-mono truncate ${
-                    isSelected ? 'text-slate-300' : 'text-slate-500'
+        {/* Both Indices Side-by-Side (NIFTY 50 + BANK NIFTY) */}
+        {activeDaySummary && liveTick && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono tabular-nums">
+            <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="font-sans font-semibold text-slate-700">
+                  NIFTY 50 ({liveTick.hhmm})
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 font-bold ${
+                    liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
                   }`}
                 >
-                  {day.closedInDiversion
-                    ? day.isToday
-                      ? 'Live: IN DIVERSION'
-                      : 'Close: IN DIVERSION'
-                    : day.hadDiversion
-                      ? 'Intraday Diversion'
-                      : 'Aligned All Day'}
-                </p>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                  {liveTick.niftyColor === 'GREEN' ? (
+                    <TrendingUp className="w-3 h-3" />
+                  ) : (
+                    <TrendingDown className="w-3 h-3" />
+                  )}
+                  <span>{liveTick.niftyColor}</span>
+                </span>
+              </div>
+              <p className="text-base font-extrabold text-slate-900 mt-0.5">
+                ₹{liveTick.niftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <div className="flex items-center justify-between gap-2 text-[11px] mt-0.5">
+                <span
+                  className={`font-bold ${
+                    liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatSignedNumber(liveTick.niftyChange)} ({formatSignedPct(liveTick.niftyChangePct)})
+                </span>
+                <span className="text-slate-500">
+                  Prev ₹{activeDaySummary.niftyPrevClose.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
 
-      {/* Selected Day Alert Summary Bar (Always Visible) */}
+            <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="font-sans font-semibold text-slate-700">
+                  BANK NIFTY ({liveTick.hhmm})
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 font-bold ${
+                    liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {liveTick.bankNiftyColor === 'GREEN' ? (
+                    <TrendingUp className="w-3 h-3" />
+                  ) : (
+                    <TrendingDown className="w-3 h-3" />
+                  )}
+                  <span>{liveTick.bankNiftyColor}</span>
+                </span>
+              </div>
+              <p className="text-base font-extrabold text-slate-900 mt-0.5">
+                ₹{liveTick.bankNiftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </p>
+              <div className="flex items-center justify-between gap-2 text-[11px] mt-0.5">
+                <span
+                  className={`font-bold ${
+                    liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatSignedNumber(liveTick.bankNiftyChange)} ({formatSignedPct(liveTick.bankNiftyChangePct)})
+                </span>
+                <span className="text-slate-500">
+                  Prev ₹{activeDaySummary.bankNiftyPrevClose.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Current Day Diversion Status & Alert Windows */}
       {selectedDay && (
         <div className="bg-white/90 border border-slate-200 rounded-md px-3 py-2 text-xs space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-900">
-                {selectedDay.label} ({selectedDay.dayKey}) Alert Windows:
-              </span>
-              <span className="font-mono tabular-nums text-[11px] text-slate-600">
-                NIFTY {selectedDay.niftyCloseOrLive.toLocaleString('en-IN', { minimumFractionDigits: 2 })} ({formatSignedPct(selectedDay.niftyChangePct)}) · BANK NIFTY {selectedDay.bankNiftyCloseOrLive.toLocaleString('en-IN', { minimumFractionDigits: 2 })} ({formatSignedPct(selectedDay.bankNiftyChangePct)})
-              </span>
-            </div>
+            <span className="font-semibold text-slate-900">
+              {selectedDay.label} Diversion Status
+            </span>
             <span
-              className={`font-mono font-bold text-[11px] ${
+              className={`font-mono tabular-nums font-bold text-[11px] ${
                 selectedDay.hadDiversion ? 'text-amber-700' : 'text-emerald-700'
               }`}
             >
-              {selectedDay.hadDiversion
-                ? `${diversionSegments.length} Alert Window${diversionSegments.length > 1 ? 's' : ''} · ${selectedDay.diversionTicks}/${selectedDay.totalTicks} ticks`
-                : `Aligned (${selectedDay.totalTicks}/${selectedDay.totalTicks} ticks)`}
+              {selectedDay.diversionTicks} / {selectedDay.totalTicks} ticks in Alert (N+/B-: {selectedDay.niftyGreenBnfRedTicks}m · N-/B+: {selectedDay.niftyRedBnfGreenTicks}m)
             </span>
           </div>
 
           {diversionSegments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 font-mono tabular-nums text-[11px]">
-              {diversionSegments.slice(0, 8).map((seg, idx) => (
+              {diversionSegments.slice(0, 6).map((seg, idx) => (
                 <span
                   key={`${seg.fromTime}-${seg.toTime}-${idx}`}
                   className="px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900"
                 >
                   {seg.fromTime}–{seg.toTime} ({seg.tickCount}m ·{' '}
-                  {seg.state === 'NIFTY_GREEN_BNF_RED' ? 'N+ / B-' : 'N- / B+'})
+                  {seg.state === 'NIFTY_GREEN_BNF_RED' ? 'N+/B-' : 'N-/B+'})
                 </span>
               ))}
-              {diversionSegments.length > 8 && (
+              {diversionSegments.length > 6 && (
                 <button
                   type="button"
                   onClick={() => setShowTickLog(true)}
                   className="px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
                 >
-                  +{diversionSegments.length - 8} more windows
+                  +{diversionSegments.length - 6} more
                 </button>
               )}
             </div>
           ) : (
             <p className="text-[11px] text-slate-600 font-mono">
-              No divergence occurred between 09:15 and 15:30 IST — both indices stayed {selectedDay.currentOrCloseState === 'BOTH_GREEN' ? 'GREEN' : 'RED'} together.
+              Aligned since 09:15 IST — both indices are {selectedDay.currentOrCloseState === 'BOTH_GREEN' ? 'GREEN' : 'RED'} together.
             </p>
           )}
         </div>
@@ -475,54 +352,54 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
       {/* Expandable 1-Minute Tick-by-Tick Spot Log */}
       {showTickLog && selectedDay && (
         <div className="bg-white border border-slate-200 rounded-md overflow-hidden">
-          <div className="px-3 py-2.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-200/80 rounded-md">
               <button
                 type="button"
                 onClick={() => setTickFilter('DIVERSION')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                   tickFilter === 'DIVERSION'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Diversion Alerts Only ({selectedDay.diversionTicks})
+                Alerts ({selectedDay.diversionTicks})
               </button>
               <button
                 type="button"
                 onClick={() => setTickFilter('ALL')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
                   tickFilter === 'ALL'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                All 1m Ticks ({selectedDay.totalTicks})
+                All Ticks ({selectedDay.totalTicks})
               </button>
             </div>
 
             <button
               type="button"
               onClick={handleExportDayCsv}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3 h-3" />
-              <span>Export {selectedDay.dayKey} CSV</span>
+              <span>CSV</span>
             </button>
           </div>
 
           {filteredTicks.length === 0 ? (
             <div className="p-4 text-center text-xs text-slate-500">
-              No diversion alert ticks recorded on {selectedDay.label}. Switch to &ldquo;All 1m Ticks&rdquo; to inspect minute-by-minute prices.
+              No diversion alert ticks recorded today. Switch to &ldquo;All Ticks&rdquo; to inspect minute-by-minute prices.
             </div>
           ) : (
             <>
-              {/* Mobile Stacked Tick Cards */}
-              <div className="md:hidden max-h-80 overflow-y-auto divide-y divide-slate-100">
+              {/* Mobile & Compact Card List */}
+              <div className="md:hidden max-h-64 overflow-y-auto divide-y divide-slate-100">
                 {filteredTicks.map((t) => (
                   <div
                     key={`mob-tk-${t.dayKey}-${t.hhmm}`}
-                    className={`p-3 space-y-1.5 text-xs ${
+                    className={`p-2.5 space-y-1 text-xs ${
                       t.isDivergent ? 'bg-amber-50/40' : ''
                     }`}
                   >
@@ -542,60 +419,52 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
                     </div>
                     <div className="flex items-center justify-between gap-2 font-mono tabular-nums text-[11px]">
                       <span className={t.niftyColor === 'GREEN' ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
-                        NIFTY ₹{t.niftySpot.toFixed(2)} ({formatSignedPct(t.niftyChangePct)})
+                        N ₹{t.niftySpot.toFixed(2)} ({formatSignedPct(t.niftyChangePct)})
                       </span>
                       <span className={t.bankNiftyColor === 'GREEN' ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
-                        BNF ₹{t.bankNiftySpot.toFixed(2)} ({formatSignedPct(t.bankNiftyChangePct)})
+                        B ₹{t.bankNiftySpot.toFixed(2)} ({formatSignedPct(t.bankNiftyChangePct)})
                       </span>
                     </div>
                   </div>
                 ))}
               </div>
 
-              {/* Desktop Dense Tick Table */}
-              <div className="hidden md:block max-h-80 overflow-y-auto overflow-x-auto">
+              {/* Desktop Compact Table */}
+              <div className="hidden md:block max-h-64 overflow-y-auto overflow-x-auto">
                 <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-500 uppercase tracking-wide">
                     <tr>
-                      <th className="py-2 px-3">Time (IST)</th>
-                      <th className="py-2 px-3 text-right">NIFTY 50 Spot</th>
-                      <th className="py-2 px-3 text-right">NIFTY vs Prev Close</th>
-                      <th className="py-2 px-3 text-right">BANK NIFTY Spot</th>
-                      <th className="py-2 px-3 text-right">BNF vs Prev Close</th>
-                      <th className="py-2 px-3 text-right">Status</th>
+                      <th className="py-1.5 px-2.5">Time</th>
+                      <th className="py-1.5 px-2.5 text-right">NIFTY 50</th>
+                      <th className="py-1.5 px-2.5 text-right">BANK NIFTY</th>
+                      <th className="py-1.5 px-2.5 text-right">Status</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs font-mono tabular-nums">
+                  <tbody className="divide-y divide-slate-100 text-[11px] font-mono tabular-nums">
                     {filteredTicks.map((t) => (
                       <tr
                         key={`tk-${t.dayKey}-${t.hhmm}`}
                         className={t.isDivergent ? 'bg-amber-50/40' : 'hover:bg-slate-50/70'}
                       >
-                        <td className="py-1.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                        <td className="py-1.5 px-2.5 font-semibold text-slate-900 whitespace-nowrap">
                           {t.hhmm}
                         </td>
-                        <td className="py-1.5 px-3 text-right font-semibold text-slate-900 whitespace-nowrap">
-                          ₹{t.niftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
                         <td
-                          className={`py-1.5 px-3 text-right font-semibold whitespace-nowrap ${
+                          className={`py-1.5 px-2.5 text-right font-semibold whitespace-nowrap ${
                             t.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
                           }`}
                         >
-                          {formatSignedNumber(t.niftyChange)} ({formatSignedPct(t.niftyChangePct)}) {t.niftyColor}
-                        </td>
-                        <td className="py-1.5 px-3 text-right font-semibold text-slate-900 whitespace-nowrap">
-                          ₹{t.bankNiftySpot.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          ₹{t.niftySpot.toFixed(2)} ({formatSignedPct(t.niftyChangePct)})
                         </td>
                         <td
-                          className={`py-1.5 px-3 text-right font-semibold whitespace-nowrap ${
+                          className={`py-1.5 px-2.5 text-right font-semibold whitespace-nowrap ${
                             t.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
                           }`}
                         >
-                          {formatSignedNumber(t.bankNiftyChange)} ({formatSignedPct(t.bankNiftyChangePct)}) {t.bankNiftyColor}
+                          ₹{t.bankNiftySpot.toFixed(2)} ({formatSignedPct(t.bankNiftyChangePct)})
                         </td>
                         <td
-                          className={`py-1.5 px-3 text-right font-bold whitespace-nowrap ${
+                          className={`py-1.5 px-2.5 text-right font-bold whitespace-nowrap ${
                             t.isDivergent
                               ? 'text-amber-700'
                               : t.diversionState === 'BOTH_GREEN'
@@ -603,7 +472,13 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
                                 : 'text-red-700'
                           }`}
                         >
-                          {formatDiversionLabel(t.diversionState)}
+                          {t.diversionState === 'NIFTY_GREEN_BNF_RED'
+                            ? 'DIV N+/B-'
+                            : t.diversionState === 'NIFTY_RED_BNF_GREEN'
+                              ? 'DIV N-/B+'
+                              : t.diversionState === 'BOTH_GREEN'
+                                ? 'BOTH GREEN'
+                                : 'BOTH RED'}
                         </td>
                       </tr>
                     ))}

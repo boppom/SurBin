@@ -799,7 +799,7 @@ async function startServer() {
       )
         .filter((d) => (nifty1mByDay.get(d)?.size ?? 0) > 0 && (bnf1mByDay.get(d)?.size ?? 0) > 0)
         .sort()
-        .slice(-5);
+        .slice(-1);
 
       const sortedNiftyDailyKeys = Array.from(niftyDailyMap.keys()).sort();
       const sortedBnfDailyKeys = Array.from(bnfDailyMap.keys()).sort();
