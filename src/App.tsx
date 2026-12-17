@@ -979,7 +979,7 @@ export default function App() {
       setDivergenceError(null);
     }
     try {
-      let payload: (IndexDivergencePayload & { error?: string }) | null = null;
+      let payload: IndexDivergencePayload | null = null;
       let lastErr: Error | null = null;
 
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -995,9 +995,15 @@ export default function App() {
               `Feed gateway returned non-JSON response (HTTP ${resp.status}). Please retry in a moment.`
             );
           }
-          const parsed = JSON.parse(trimmed) as IndexDivergencePayload & { error?: string };
+          const parsed = JSON.parse(trimmed) as IndexDivergencePayload & {
+            error?: string | { message?: string; code?: string };
+          };
           if (!resp.ok || !parsed.ok) {
-            throw new Error(parsed.error ?? `Index divergence feed returned HTTP ${resp.status}`);
+            const errMsg =
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : parsed.error?.message ?? `Index divergence feed returned HTTP ${resp.status}`;
+            throw new Error(errMsg);
           }
           payload = parsed;
           break;
