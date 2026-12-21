@@ -237,7 +237,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
       .filter((b) => {
         const parts = b.time.trim().split(/\s+/);
         const hhmm = parts[parts.length - 1] ?? '';
-        return hhmm >= '15:00' && hhmm <= '15:30';
+        return hhmm >= '15:10' && hhmm <= '15:30';
       })
       .slice(-24)
       .reverse();
@@ -407,7 +407,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
           </div>
         </div>
 
-        {/* Armed / Triggered RSI Alert Strip for 3:15 PM BTST Window */}
+        {/* Armed / Triggered RSI Alert Strip for 3:20 PM (5m) BTST Window */}
         {scan.status === 'TRIGGERED' && (
           <div
             className={`px-3.5 py-2.5 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
@@ -417,7 +417,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <BellRing className="w-4 h-4 shrink-0 animate-pulse" />
               <span className="font-bold">
-                BTST 3:15 PM ALERT FORMED ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
+                BTST 3:20 PM (5m) ALERT FORMED ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
                 {scan.latestBar.rsi4.toFixed(1)} {activeSide === 'CE' ? '> 70' : '< 30'} → BUY ATM{' '}
                 {contract.displayName} (No H/L wait)
               </span>
@@ -435,9 +435,9 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <BellRing className="w-4 h-4 shrink-0 animate-pulse" />
               <span className="font-bold">
-                3:15 PM BTST PRE-ALERT ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
+                3:20 PM (5m) BTST PRE-ALERT ({scan.signalTime}) · RSI({config.rsiPeriod}){' '}
                 {scan.latestBar.rsi4.toFixed(1)} {activeSide === 'CE' ? '> 70' : '< 30'} → ATM{' '}
-                {contract.displayName} ready at 3:15 PM
+                {contract.displayName} ready after 3:20 PM
               </span>
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
@@ -544,7 +544,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
             {chartSwitcher}
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-600">
-            BTST 3:15 PM · ATM ({contract.displayName}) · RSI({config.rsiPeriod}){' '}
+            BTST 3:20 PM (5m) · ATM ({contract.displayName}) · RSI({config.rsiPeriod}){' '}
             {scan.latestBar.rsi4.toFixed(1)} (&gt;70 CE / &lt;30 PE)
           </span>
         </div>
@@ -655,22 +655,22 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         onOpenSeparateJournal={onOpenJournal}
       />
 
-      {/* 4. Recent 3:15 PM Closing Window Setups & BTST Rules */}
+      {/* 4. Recent 3:20 PM (5m) Closing Window Setups & BTST Rules */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-slate-900">
-              Recent 3:15 PM BTST Window Candles (15:00 – 15:30 IST)
+              Recent 3:20 PM (5m) BTST Window Candles (15:10 – 15:30 IST)
             </h2>
             <p className="text-xs text-slate-500">
-              Closing-window (15:00 – 15:30 IST) candles &amp; RSI readings.
+              5-minute closing window (15:15 pre-arm · 15:20 – 15:30 IST trigger) &amp; RSI readings.
             </p>
           </div>
 
           <div className="max-h-[260px] overflow-y-auto divide-y divide-slate-100 text-xs">
             {closingWindowBars.length === 0 ? (
               <div className="p-6 text-center text-slate-500">
-                No 15:00–15:30 closing-window bars loaded yet.
+                No 15:10–15:30 closing-window 5m bars loaded yet.
               </div>
             ) : (
               closingWindowBars.map((b) => {
@@ -703,7 +703,7 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
                           ? `RSI(${config.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Alert & Place ATM CE (No H/L wait)`
                           : isBear
                             ? `RSI(${config.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Alert & Place ATM PE (No H/L wait)`
-                            : `RSI(${config.rsiPeriod}) ${b.rsi4.toFixed(1)} is between 30–70 (No 3:15 PM BTST alert)`}
+                            : `RSI(${config.rsiPeriod}) ${b.rsi4.toFixed(1)} is between 30–70 (No 3:20 PM 5m BTST alert)`}
                       </p>
                     </div>
                     <span
@@ -727,10 +727,10 @@ export const BtstScannerView: React.FC<BtstScannerViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 self-start">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              BTST (3:15 PM) ATM Scanner
+              BTST (3:20 PM · 5m) ATM Scanner
             </h2>
             <p className="text-xs text-slate-500">
-              Closing-window overnight momentum scanner for NIFTY ATM options.
+              5m closing-window overnight momentum scanner after 3:20 PM IST for NIFTY ATM options.
             </p>
           </div>
           <button

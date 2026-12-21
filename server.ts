@@ -620,6 +620,95 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
+  const fetchNifty5mCandles = async (): Promise<CandlePoint[]> => {
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      Accept: 'application/json',
+    };
+    const [yRes, gRes] = await Promise.allSettled([
+      fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=5d', {
+        headers,
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch(
+        'https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY/daily?intervalInMinutes=5&minimal=false',
+        { headers, signal: AbortSignal.timeout(6000) }
+      ),
+    ]);
+
+    const byKey = new Map<string, CandlePoint>();
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    if (yRes.status === 'fulfilled' && yRes.value.ok) {
+      const yJson = (await yRes.value.json()) as YahooChartJson;
+      const r0 = yJson.chart?.result?.[0];
+      const tsArr = r0?.timestamp ?? [];
+      const q = r0?.indicators?.quote?.[0];
+      for (let i = 0; i < tsArr.length; i++) {
+        const o = q?.open?.[i];
+        const h = q?.high?.[i];
+        const l = q?.low?.[i];
+        const c = q?.close?.[i];
+        const v = q?.volume?.[i] ?? 0;
+        if (o == null || h == null || l == null || c == null) continue;
+        const ts = tsArr[i];
+        const { dayKey, hhmm } = getIstDateAndTime(ts);
+        if (hhmm < '09:15' || hhmm > '15:30') continue;
+        byKey.set(`${dayKey}|${hhmm}`, {
+          time: formatIstLabel(ts),
+          open: Number(o.toFixed(2)),
+          high: Number(h.toFixed(2)),
+          low: Number(l.toFixed(2)),
+          close: Number(c.toFixed(2)),
+          volume: v > 0 ? Math.round(v) : 100000,
+          ts,
+          isClosed: nowSec >= ts + 300,
+        });
+      }
+    }
+
+    if (gRes.status === 'fulfilled' && gRes.value.ok) {
+      const gJson = (await gRes.value.json()) as { candles?: Array<Array<number | null>> };
+      for (const row of gJson.candles ?? []) {
+        if (!Array.isArray(row) || row.length < 5) continue;
+        const rawTs = Number(row[0]);
+        const ts = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+        const o = row[1];
+        const h = row[2];
+        const l = row[3];
+        const c = row[4];
+        const v = row[5] ?? 0;
+        if (
+          !Number.isFinite(ts) ||
+          typeof o !== 'number' ||
+          typeof h !== 'number' ||
+          typeof l !== 'number' ||
+          typeof c !== 'number'
+        ) {
+          continue;
+        }
+        const { dayKey, hhmm } = getIstDateAndTime(ts);
+        if (hhmm < '09:15' || hhmm > '15:30') continue;
+        byKey.set(`${dayKey}|${hhmm}`, {
+          time: formatIstLabel(ts),
+          open: Number(o.toFixed(2)),
+          high: Number(h.toFixed(2)),
+          low: Number(l.toFixed(2)),
+          close: Number(c.toFixed(2)),
+          volume: typeof v === 'number' && v > 0 ? Math.round(v) : 100000,
+          ts,
+          isClosed: nowSec >= ts + 300,
+        });
+      }
+    }
+
+    const out = Array.from(byKey.values()).sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
+    for (let k = 0; k < out.length - 1; k++) {
+      out[k].isClosed = true;
+    }
+    return out;
+  };
+
   app.get('/api/nifty-live', async (req, res) => {
     const requestedStrike = Number(req.query.strike) || 0;
     const requestedType = req.query.type === 'PE' ? 'PE' : 'CE';
@@ -631,7 +720,10 @@ async function startServer() {
       .filter(Boolean);
 
     try {
-      const { candles, spotSource } = await fetchNifty15mCandles();
+      const [{ candles, spotSource }, candles5m] = await Promise.all([
+        fetchNifty15mCandles(),
+        fetchNifty5mCandles().catch(() => [] as CandlePoint[]),
+      ]);
       const latestSpot = candles[candles.length - 1]?.close ?? 0;
       const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
       const oc = await fetchLiveOptionChain(
@@ -664,11 +756,162 @@ async function startServer() {
         optionCandlesBySymbol: oc.optionCandlesBySymbol,
         lastUpdatedIst,
         candles,
+        candles5m,
       });
     } catch (err) {
       res.status(502).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to fetch live market feed',
+      });
+    }
+  });
+
+  let btstBacktestCache: { ts: number; payload: Record<string, unknown> } | null = null;
+
+  app.get('/api/btst-backtest', async (_req, res) => {
+    const nowMs = Date.now();
+    if (btstBacktestCache && nowMs - btstBacktestCache.ts < 5 * 60_000) {
+      return res.json(btstBacktestCache.payload);
+    }
+
+    try {
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      };
+      const formatIstFull = (epochSec: number) => {
+        const parts = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          year: '2-digit',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(epochSec * 1000));
+        const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+        const dateKey = `${get('day')} ${get('month')} ${get('year')}`;
+        const hhmm = `${get('hour')}:${get('minute')}`;
+        return { label: `${dateKey} ${hhmm}`, dateKey, hhmm };
+      };
+
+      const oneYearAgo = nowMs - 365 * 86400 * 1000;
+      const chunkMs = 50 * 86400 * 1000;
+      const chunks: Array<[number, number]> = [];
+      for (let start = oneYearAgo; start < nowMs; start += chunkMs) {
+        chunks.push([start, Math.min(nowMs, start + chunkMs)]);
+      }
+
+      const chunkResults = await Promise.allSettled(
+        chunks.map(async ([s, e]) => {
+          const url = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?startTimeInMillis=${s}&endTimeInMillis=${e}&intervalInMinutes=5`;
+          const r = await fetch(url, { headers, signal: AbortSignal.timeout(9000) });
+          if (!r.ok) throw new Error(`Groww 5m returned ${r.status}`);
+          const json = (await r.json()) as { candles?: Array<Array<number | null>> };
+          return json.candles ?? [];
+        })
+      );
+
+      const byTs = new Map<number, CandlePoint>();
+      const daySet = new Set<string>();
+      const nowSec = Math.floor(nowMs / 1000);
+
+      for (const result of chunkResults) {
+        if (result.status !== 'fulfilled') continue;
+        for (const row of result.value) {
+          if (!Array.isArray(row) || row.length < 5) continue;
+          const rawTs = Number(row[0]);
+          const tsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+          const o = row[1];
+          const h = row[2];
+          const l = row[3];
+          const c = row[4];
+          const v = row[5] ?? 0;
+          if (
+            !Number.isFinite(tsSec) ||
+            typeof o !== 'number' ||
+            typeof h !== 'number' ||
+            typeof l !== 'number' ||
+            typeof c !== 'number'
+          ) {
+            continue;
+          }
+          const { label, dateKey, hhmm } = formatIstFull(tsSec);
+          if (hhmm < '09:15' || hhmm > '15:30') continue;
+          daySet.add(dateKey);
+          byTs.set(tsSec, {
+            time: label,
+            open: Number(o.toFixed(2)),
+            high: Number(h.toFixed(2)),
+            low: Number(l.toFixed(2)),
+            close: Number(c.toFixed(2)),
+            volume: typeof v === 'number' && v > 0 ? Math.round(v) : 100000,
+            ts: tsSec,
+            isClosed: nowSec >= tsSec + 300,
+          });
+        }
+      }
+
+      let source = 'groww_1y_real_5m';
+      if (byTs.size < 200) {
+        const yRes = await fetch(
+          'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=60d',
+          { headers, signal: AbortSignal.timeout(9000) }
+        );
+        if (!yRes.ok) throw new Error(`Fallback Yahoo 5m returned ${yRes.status}`);
+        const yJson = (await yRes.json()) as YahooChartJson;
+        const r0 = yJson.chart?.result?.[0];
+        const tsArr = r0?.timestamp ?? [];
+        const q = r0?.indicators?.quote?.[0];
+        for (let i = 0; i < tsArr.length; i++) {
+          const o = q?.open?.[i];
+          const h = q?.high?.[i];
+          const l = q?.low?.[i];
+          const c = q?.close?.[i];
+          const v = q?.volume?.[i] ?? 0;
+          if (o == null || h == null || l == null || c == null) continue;
+          const { label, dateKey, hhmm } = formatIstFull(tsArr[i]);
+          if (hhmm < '09:15' || hhmm > '15:30') continue;
+          daySet.add(dateKey);
+          byTs.set(tsArr[i], {
+            time: label,
+            open: Number(o.toFixed(2)),
+            high: Number(h.toFixed(2)),
+            low: Number(l.toFixed(2)),
+            close: Number(c.toFixed(2)),
+            volume: v > 0 ? Math.round(v) : 100000,
+            ts: tsArr[i],
+            isClosed: nowSec >= tsArr[i] + 300,
+          });
+        }
+        source = 'yahoo_60d_real_5m';
+      }
+
+      const candles = Array.from(byTs.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, bar]) => bar);
+
+      if (candles.length < 50) {
+        throw new Error('Unable to fetch real 5-minute NIFTY 50 history');
+      }
+
+      const payload = {
+        ok: true,
+        source,
+        tradingDays: daySet.size,
+        fromDate: candles[0]?.time.split(' ').slice(0, 3).join(' ') ?? '',
+        toDate: candles[candles.length - 1]?.time.split(' ').slice(0, 3).join(' ') ?? '',
+        candles,
+      };
+      btstBacktestCache = { ts: Date.now(), payload };
+      res.json(payload);
+    } catch (err) {
+      if (btstBacktestCache) {
+        return res.json(btstBacktestCache.payload);
+      }
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to fetch 1-year 5m NIFTY history',
       });
     }
   });

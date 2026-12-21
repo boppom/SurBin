@@ -514,7 +514,124 @@ export default async function handler(
     .filter(Boolean);
 
   try {
-    const candles = await fetchYahooNifty15m();
+    const fetch5mCandles = async (): Promise<CandlePoint[]> => {
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      };
+      const getIstParts = (epochSec: number) => {
+        const parts = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(epochSec * 1000));
+        const g = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+        return {
+          dayKey: `${g('year')}-${g('month')}-${g('day')}`,
+          hhmm: `${g('hour')}:${g('minute')}`,
+        };
+      };
+      const [yRes, gRes] = await Promise.allSettled([
+        fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=5d', {
+          headers,
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch(
+          'https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY/daily?intervalInMinutes=5&minimal=false',
+          { headers, signal: AbortSignal.timeout(6000) }
+        ),
+      ]);
+      const byKey = new Map<string, CandlePoint>();
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (yRes.status === 'fulfilled' && yRes.value.ok) {
+        const yJson = (await yRes.value.json()) as {
+          chart?: {
+            result?: Array<{
+              timestamp?: number[];
+              indicators?: {
+                quote?: Array<{
+                  open?: Array<number | null>;
+                  high?: Array<number | null>;
+                  low?: Array<number | null>;
+                  close?: Array<number | null>;
+                  volume?: Array<number | null>;
+                }>;
+              };
+            }>;
+          };
+        };
+        const r0 = yJson.chart?.result?.[0];
+        const tsArr = r0?.timestamp ?? [];
+        const q = r0?.indicators?.quote?.[0];
+        for (let i = 0; i < tsArr.length; i++) {
+          const o = q?.open?.[i];
+          const h = q?.high?.[i];
+          const l = q?.low?.[i];
+          const c = q?.close?.[i];
+          const v = q?.volume?.[i] ?? 0;
+          if (o == null || h == null || l == null || c == null) continue;
+          const ts = tsArr[i];
+          const { dayKey, hhmm } = getIstParts(ts);
+          if (hhmm < '09:15' || hhmm > '15:30') continue;
+          byKey.set(`${dayKey}|${hhmm}`, {
+            time: formatIstLabel(ts),
+            open: Number(o.toFixed(2)),
+            high: Number(h.toFixed(2)),
+            low: Number(l.toFixed(2)),
+            close: Number(c.toFixed(2)),
+            volume: v > 0 ? Math.round(v) : 100000,
+            ts,
+            isClosed: nowSec >= ts + 300,
+          });
+        }
+      }
+      if (gRes.status === 'fulfilled' && gRes.value.ok) {
+        const gJson = (await gRes.value.json()) as { candles?: Array<Array<number | null>> };
+        for (const row of gJson.candles ?? []) {
+          if (!Array.isArray(row) || row.length < 5) continue;
+          const rawTs = Number(row[0]);
+          const ts = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+          const o = row[1];
+          const h = row[2];
+          const l = row[3];
+          const c = row[4];
+          const v = row[5] ?? 0;
+          if (
+            !Number.isFinite(ts) ||
+            typeof o !== 'number' ||
+            typeof h !== 'number' ||
+            typeof l !== 'number' ||
+            typeof c !== 'number'
+          ) {
+            continue;
+          }
+          const { dayKey, hhmm } = getIstParts(ts);
+          if (hhmm < '09:15' || hhmm > '15:30') continue;
+          byKey.set(`${dayKey}|${hhmm}`, {
+            time: formatIstLabel(ts),
+            open: Number(o.toFixed(2)),
+            high: Number(h.toFixed(2)),
+            low: Number(l.toFixed(2)),
+            close: Number(c.toFixed(2)),
+            volume: typeof v === 'number' && v > 0 ? Math.round(v) : 100000,
+            ts,
+            isClosed: nowSec >= ts + 300,
+          });
+        }
+      }
+      const out = Array.from(byKey.values()).sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
+      for (let k = 0; k < out.length - 1; k++) out[k].isClosed = true;
+      return out;
+    };
+
+    const [candles, candles5m] = await Promise.all([
+      fetchYahooNifty15m(),
+      fetch5mCandles().catch(() => [] as CandlePoint[]),
+    ]);
     const latestSpot = candles[candles.length - 1]?.close ?? 0;
     const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
     const oc = await fetchLiveOptionChain(
@@ -546,6 +663,7 @@ export default async function handler(
       optionCandlesBySymbol: oc.optionCandlesBySymbol,
       lastUpdatedIst,
       candles,
+      candles5m,
     });
   } catch (err) {
     res.status(502).json({

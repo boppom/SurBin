@@ -124,8 +124,8 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
                 <p className="font-bold text-slate-950">
                   {scannerName === 'BTST (3:15 PM)'
                     ? armedSetup.status === 'TRIGGERED'
-                      ? `BTST 3:15 PM ALERT FORMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
-                      : `BTST 3:15 PM PRE-ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                      ? `BTST 3:20 PM (5m) ALERT FORMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                      : `BTST 3:20 PM (5m) PRE-ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
                     : `ARMED CANDLE ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`}
                 </p>
                 <CopyStrikeButton copyText={armedSetup.strikeLabel} />
@@ -135,7 +135,7 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
                   <>
                     RSI(4) {armedSetup.direction === 'CE' ? '> 70 (ATM CE)' : '< 30 (ATM PE)'} condition formed ·{' '}
                     {armedSetup.status === 'TRIGGERED' ? 'Triggers BUY' : 'Ready for BUY'}{' '}
-                    <strong>{armedSetup.strikeLabel}</strong> at 3:15 PM without waiting for H/L break · Spot SL {armedSetup.spotSl.toFixed(1)}
+                    <strong>{armedSetup.strikeLabel}</strong> after 3:20 PM (5m) without waiting for H/L break · Spot SL {armedSetup.spotSl.toFixed(1)}
                   </>
                 ) : (
                   <>

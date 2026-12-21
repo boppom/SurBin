@@ -109,7 +109,7 @@ const NAV_ITEMS: Array<{
   { id: 'screener', label: 'EMA + ST Screener', icon: Activity },
   { id: 'keltner', label: 'Keltner (50,1) Scanner', icon: Layers },
   { id: 'rsi_wma', label: 'RSI(4) + WMA(21)', icon: TrendingUp },
-  { id: 'btst', label: 'BTST (3:15 PM) Scanner', icon: Clock },
+  { id: 'btst', label: 'BTST (3:20 PM · 5m)', icon: Clock },
   { id: 'backtest', label: '1-Year Backtest', icon: BarChart3 },
   { id: 'journal', label: 'Trade Journal', icon: BookOpen },
   { id: 'code', label: 'Python Codebase', icon: Code2 },
@@ -333,11 +333,34 @@ export default function App() {
     loading: false,
     error: null,
   });
+  const [btstYearCandles5m, setBtstYearCandles5m] = useState<Candle[] | undefined>(
+    undefined
+  );
+  const [btstYearMeta, setBtstYearMeta] = useState<{
+    sourceLabel: string;
+    barCount: number;
+    tradingDays: number;
+    fromDate: string;
+    toDate: string;
+    loading: boolean;
+    error: string | null;
+  }>({
+    sourceLabel: 'BTST 5m 1Y Feed',
+    barCount: 0,
+    tradingDays: 0,
+    fromDate: '',
+    toDate: '',
+    loading: false,
+    error: null,
+  });
   const [backtestScanner, setBacktestScanner] =
     useState<ScannerBacktestName>('RSI(4)/WMA(21)');
   const [backtestApplyRegimeGate, setBacktestApplyRegimeGate] = useState(true);
   const hasFetchedSixMonthRef = useRef(false);
   const [candles, setCandles] = useState<Candle[]>(() =>
+    generateNiftyDataset('TWO_WAY_SWING')
+  );
+  const [candles5m, setCandles5m] = useState<Candle[]>(() =>
     generateNiftyDataset('TWO_WAY_SWING')
   );
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -443,6 +466,7 @@ export default function App() {
   }, []);
 
   const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
+  const computedBars5m = useMemo(() => computeBars(candles5m, config), [candles5m, config]);
   const latestBar = computedBars[computedBars.length - 1];
   const spotRegime = useMemo(() => classifySpotMarketRegime(computedBars), [computedBars]);
   const todayTrendTransitions = useMemo(
@@ -463,8 +487,8 @@ export default function App() {
     [computedBars, config]
   );
   const btstScan = useMemo(
-    () => scanBtstScanner(computedBars, config),
-    [computedBars, config]
+    () => scanBtstScanner(computedBars5m, config),
+    [computedBars5m, config]
   );
 
   const emaTodayTrades = useMemo(
@@ -484,10 +508,54 @@ export default function App() {
       runMultiScannerSixMonthBacktest(
         sixMonthCandles,
         config,
-        backtestApplyRegimeGate
+        backtestApplyRegimeGate,
+        btstYearCandles5m
       ),
-    [sixMonthCandles, config, backtestApplyRegimeGate]
+    [sixMonthCandles, config, backtestApplyRegimeGate, btstYearCandles5m]
   );
+
+  const fetchBtstYearBacktest = async () => {
+    setBtstYearMeta((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const resp = await fetch('/api/btst-backtest');
+      const data = (await resp.json()) as {
+        ok: boolean;
+        source?: string;
+        barCount?: number;
+        tradingDays?: number;
+        fromDate?: string;
+        toDate?: string;
+        candles?: Candle[];
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.candles || data.candles.length < 100) {
+        throw new Error(
+          typeof data.error === 'string'
+            ? data.error
+            : '1-year 5m BTST history feed unavailable'
+        );
+      }
+      setBtstYearCandles5m(data.candles);
+      setBtstYearMeta({
+        sourceLabel: data.source ?? 'Real 5m NIFTY 1Y Feed',
+        barCount: data.barCount ?? data.candles.length,
+        tradingDays: data.tradingDays ?? 0,
+        fromDate: data.fromDate ?? '',
+        toDate: data.toDate ?? '',
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setBtstYearMeta((prev) => ({
+        ...prev,
+        loading: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to fetch 1-year 5m BTST history',
+      }));
+    }
+  };
 
   const fetchSixMonthBacktest = async () => {
     setSixMonthMeta((prev) => ({ ...prev, loading: true, error: null }));
@@ -528,6 +596,7 @@ export default function App() {
     if (activeTab === 'backtest' && !hasFetchedSixMonthRef.current) {
       hasFetchedSixMonthRef.current = true;
       void fetchSixMonthBacktest();
+      void fetchBtstYearBacktest();
     }
   }, [activeTab]);
 
@@ -1152,6 +1221,7 @@ export default function App() {
         optionCandlesBySymbol?: Record<string, Candle[]>;
         lastUpdatedIst?: string;
         candles?: Candle[];
+        candles5m?: Candle[];
         error?: string;
       };
 
@@ -1208,13 +1278,22 @@ export default function App() {
           }).format(new Date())} IST`
       );
       setCandles(primaryData.candles);
+      if (primaryData.candles5m && primaryData.candles5m.length >= 30) {
+        setCandles5m(primaryData.candles5m);
+      } else {
+        setCandles5m(primaryData.candles);
+      }
 
       const scan = scanDayFromFirstCandle(primaryData.candles, config);
       const verdict = getRealtimeEmaVerdict(scan);
       const liveComputed = computeBars(primaryData.candles, config);
+      const liveComputed5m =
+        primaryData.candles5m && primaryData.candles5m.length >= 30
+          ? computeBars(primaryData.candles5m, config)
+          : liveComputed;
       const kcLive = scanKeltnerScanner(liveComputed, config);
       const rsiLive = scanRsiWmaScanner(liveComputed, config);
-      const btstLive = scanBtstScanner(liveComputed, config);
+      const btstLive = scanBtstScanner(liveComputed5m, config);
       const currBar = scan.latestBar;
       const dir = verdict.direction;
       const barAtm = Math.round(currBar.close / config.strikeStep) * config.strikeStep;
@@ -1492,7 +1571,7 @@ export default function App() {
         const autoSynced = scanners.flatMap((targetScanner) =>
           buildTodayTradesForScanner({
             scannerName: targetScanner,
-            bars: liveComputed,
+            bars: targetScanner === 'BTST (3:15 PM)' ? liveComputed5m : liveComputed,
             cfg: config,
             liveChain: nextChains[expIdx],
             liveExpiryIso: nextExpiries[expIdx],
@@ -1934,7 +2013,7 @@ export default function App() {
               kind: 'armed',
               direction: btstLive.direction,
               timestamp: btstLive.signalTime,
-              title: `BTST PRE-ALERT · ${btstCon.displayName}`,
+              title: `BTST (5m) PRE-ALERT · ${btstCon.displayName}`,
               detail: btstLive.reason,
               strikeLabel: btstCon.displayName,
               tabTarget: 'btst',
@@ -1944,7 +2023,7 @@ export default function App() {
                 'BTST',
                 btstLive.direction === 'CE',
                 'alert',
-                voiceEnabled ? `BTST pre-alert ${btstLive.direction}` : undefined
+                voiceEnabled ? `BTST 5 minute pre-alert ${btstLive.direction}` : undefined
               );
             }
           }
@@ -1987,7 +2066,7 @@ export default function App() {
               kind: 'entry',
               direction: btstLive.direction,
               timestamp: btstLive.signalTime,
-              title: `BTST 3:15 PM ENTRY · BUY ${btstCon.displayName}`,
+              title: `BTST 3:20 PM (5m) ENTRY · BUY ${btstCon.displayName}`,
               detail: btstLive.reason,
               strikeLabel: btstCon.displayName,
               tabTarget: 'btst',
@@ -1997,7 +2076,7 @@ export default function App() {
                 'BTST',
                 btstLive.direction === 'CE',
                 'entry',
-                voiceEnabled ? `BTST 3:15 PM entry ${btstLive.direction}` : undefined
+                voiceEnabled ? `BTST 3:20 PM 5 minute entry ${btstLive.direction}` : undefined
               );
             }
           }
@@ -2620,7 +2699,7 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                BTST 3:15 PM
+                BTST 3:20 (5m)
               </button>
             </div>
 
@@ -2901,12 +2980,12 @@ export default function App() {
                         'BTST',
                         true,
                         'entry',
-                        voiceEnabled ? 'BTST 3:15 PM entry CE' : undefined
+                        voiceEnabled ? 'BTST 3:20 PM 5 minute entry CE' : undefined
                       )
                     }
                     className="px-2 py-1 font-semibold rounded bg-white text-amber-800 border border-amber-200 hover:bg-amber-50 cursor-pointer"
                   >
-                    BTST 3:15 (Closing Bell)
+                    BTST 3:20 (5m Bell)
                   </button>
                   <button
                     type="button"
@@ -3261,7 +3340,7 @@ export default function App() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Selected Scanner · BTST (3:15 PM) ATM
+                      Selected Scanner · BTST (3:20 PM · 5m) ATM
                     </span>
                     <span
                       className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
@@ -3278,7 +3357,7 @@ export default function App() {
                         ? `BTST BUY ATM ${btstContract.strike} ${btstScan.direction}`
                         : btstScan.status === 'ARMED'
                           ? `PRE-ARMED ATM ${btstContract.strike} ${btstScan.direction}`
-                          : 'WAIT · 3:15 PM WINDOW'}
+                          : 'WAIT · 3:20 PM (5m) WINDOW'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
@@ -3331,8 +3410,8 @@ export default function App() {
                     <span className="font-bold text-slate-950">
                       {armedAlert.scannerName === 'BTST (3:15 PM)'
                         ? armedAlert.status === 'TRIGGERED'
-                          ? `BTST 3:15 PM ALERT FORMED (${armedAlert.candleTime}):`
-                          : `BTST 3:15 PM PRE-ALERT (${armedAlert.candleTime}):`
+                          ? `BTST 3:20 PM (5m) ALERT FORMED (${armedAlert.candleTime}):`
+                          : `BTST 3:20 PM (5m) PRE-ALERT (${armedAlert.candleTime}):`
                         : `ARMED CANDLE ALERT (${armedAlert.scannerName} · ${armedAlert.candleTime}):`}
                     </span>
                     <span className="text-slate-900">
@@ -3343,7 +3422,7 @@ export default function App() {
                             ? armedAlert.rsiValue.toFixed(1)
                             : ''}{' '}
                           {armedAlert.direction === 'CE' ? '> 70 (ATM CE)' : '< 30 (ATM PE)'} — place{' '}
-                          <strong>{armedAlert.strikeLabel}</strong> at 3:15 PM without waiting for H/L break
+                          <strong>{armedAlert.strikeLabel}</strong> after 3:20 PM (5m) without waiting for H/L break
                         </>
                       ) : (
                         <>
@@ -3396,8 +3475,8 @@ export default function App() {
                       />
                       <span className="font-bold text-slate-950">
                         {btstScan.status === 'TRIGGERED'
-                          ? `BTST 3:15 PM ALERT FORMED (${btstScan.signalTime}):`
-                          : `BTST 3:15 PM PRE-ALERT (${btstScan.signalTime}):`}
+                          ? `BTST 3:20 PM (5m) ALERT FORMED (${btstScan.signalTime}):`
+                          : `BTST 3:20 PM (5m) PRE-ALERT (${btstScan.signalTime}):`}
                       </span>
                       <span className="text-slate-900">
                         RSI({config.rsiPeriod}) = {btstScan.latestBar.rsi4.toFixed(1)}{' '}
@@ -4147,7 +4226,7 @@ export default function App() {
 
           {activeTab === 'btst' && (
             <BtstScannerView
-              bars={computedBars}
+              bars={computedBars5m}
               config={config}
               onChangeConfig={setConfig}
               liveChainByWeek={liveChainByWeek}
@@ -4190,7 +4269,7 @@ export default function App() {
                     'BTST',
                     params.dir === 'CE',
                     'entry',
-                    voiceEnabled ? `BTST 3:15 PM entry ${params.dir}` : undefined
+                    voiceEnabled ? `BTST 3:20 PM 5 minute entry ${params.dir}` : undefined
                   );
                 }
                 setJournal((prev) => [newOrder, ...prev].slice(0, 80));
@@ -4216,8 +4295,10 @@ export default function App() {
               applyRegimeGate={backtestApplyRegimeGate}
               onToggleRegimeGate={() => setBacktestApplyRegimeGate((v) => !v)}
               dataMeta={sixMonthMeta}
+              btstMeta={btstYearMeta}
               onRefreshSixMonth={() => {
                 void fetchSixMonthBacktest();
+                void fetchBtstYearBacktest();
               }}
             />
           )}
@@ -4239,7 +4320,7 @@ export default function App() {
                     onClick={() => {
                       const todayEntries = buildTodayTradesForScanner({
                         scannerName: journalTab,
-                        bars: computedBars,
+                        bars: journalTab === 'BTST (3:15 PM)' ? computedBars5m : computedBars,
                         cfg: config,
                         liveChain: liveChainByWeek[config.expiryWeekOffset],
                         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
@@ -4250,7 +4331,10 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Sync Today&apos;s {journalTab} Entries</span>
+                    <span>
+                      Sync Today&apos;s{' '}
+                      {journalTab === 'BTST (3:15 PM)' ? 'BTST 3:20 (5m)' : journalTab} Entries
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -4270,7 +4354,7 @@ export default function App() {
                       }
                       className="px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer whitespace-nowrap"
                     >
-                      Clear {journalTab}
+                      Clear {journalTab === 'BTST (3:15 PM)' ? 'BTST 3:20 (5m)' : journalTab}
                     </button>
                   )}
                 </div>
@@ -4281,7 +4365,7 @@ export default function App() {
                 {(
                   [
                     { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (${journalCounts.rsi})` },
-                    { id: 'BTST (3:15 PM)', label: `BTST 3:15 PM (${journalCounts.btst})` },
+                    { id: 'BTST (3:15 PM)', label: `BTST 3:20 (5m) (${journalCounts.btst})` },
                     { id: 'Keltner (50,1)', label: `Keltner (50,1) (${journalCounts.kc})` },
                     { id: 'EMA+ST', label: `EMA 9/21 + ST (${journalCounts.ema})` },
                   ] as const

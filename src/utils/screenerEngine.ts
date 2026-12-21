@@ -1592,21 +1592,21 @@ export function scanBtstScanner(
   cfg: StrategyConfig
 ): BtstScanResult {
   const latestBar = bars[bars.length - 1];
-  const dayPrefix = latestBar.time.split(' ')[0] ?? 'D1';
-  const dayBars = bars.filter((b) => b.time.startsWith(`${dayPrefix} `));
+  const dayPrefix = splitBarTime(latestBar.time).dayKey || (latestBar.time.split(' ')[0] ?? 'D1');
+  const dayBars = bars.filter((b) => splitBarTime(b.time).dayKey === dayPrefix);
 
   const latestHhmm = splitBarTime(latestBar.time).hhmm;
-  const inBtstWindow = latestHhmm >= '15:15' && latestHhmm <= '15:30';
+  const inBtstWindow = latestHhmm >= '15:20' && latestHhmm <= '15:30';
   const windowLabel =
-    latestHhmm >= '15:15' && latestHhmm <= '15:30'
-      ? '3:15 PM BTST ENTRY WINDOW'
-      : latestHhmm === '15:00'
-        ? '15:00 CANDLE (CLOSES AT 3:15 PM)'
-        : 'WAITING FOR 3:15 PM WINDOW';
+    latestHhmm >= '15:20' && latestHhmm <= '15:30'
+      ? '5m · AFTER 3:20 PM BTST WINDOW'
+      : latestHhmm === '15:15'
+        ? '5m · 15:15 CANDLE (CLOSES AT 3:20 PM)'
+        : '5m · WAITING FOR 3:20 PM WINDOW';
 
-  // For BTST (3:15 PM): check RSI(4) > 70 for ATM CE and RSI(4) < 30 for ATM PE.
-  // 15:00 candle (closing at 3:15 PM) pre-arms the alert; 15:15–15:30 triggers the ATM CE/PE alert immediately without H/L break wait.
-  let armed1500: {
+  // For BTST (5m · after 3:20 PM): check RSI(4) > 70 for ATM CE and RSI(4) < 30 for ATM PE.
+  // 15:15 5m candle (closing at 3:20 PM) pre-arms the alert; 15:20–15:30 triggers ATM CE/PE alert immediately without H/L break wait.
+  let armed1515: {
     direction: 'CE' | 'PE';
     bar: ComputedBar;
     slSpot: number;
@@ -1625,15 +1625,15 @@ export function scanBtstScanner(
   for (const b of dayBars) {
     const { hhmm } = splitBarTime(b.time);
 
-    if (hhmm === '15:00') {
+    if (hhmm === '15:15') {
       if (b.rsi4 > 70) {
-        armed1500 = { direction: 'CE', bar: b, slSpot: b.low };
+        armed1515 = { direction: 'CE', bar: b, slSpot: b.low };
       } else if (b.rsi4 < 30) {
-        armed1500 = { direction: 'PE', bar: b, slSpot: b.high };
+        armed1515 = { direction: 'PE', bar: b, slSpot: b.high };
       }
     }
 
-    if (hhmm >= '15:15' && hhmm <= '15:30' && btstTriggered === null) {
+    if (hhmm >= '15:20' && hhmm <= '15:30' && btstTriggered === null) {
       if (b.rsi4 > 70) {
         btstTriggered = {
           direction: 'CE',
@@ -1642,7 +1642,7 @@ export function scanBtstScanner(
           entrySpot: b.close,
           slSpot: b.low,
           triggerLevel: b.close,
-          reason: `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Condition formed for ATM CE`,
+          reason: `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Condition formed for ATM CE`,
         };
       } else if (b.rsi4 < 30) {
         btstTriggered = {
@@ -1652,7 +1652,7 @@ export function scanBtstScanner(
           entrySpot: b.close,
           slSpot: b.high,
           triggerLevel: b.close,
-          reason: `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Condition formed for ATM PE`,
+          reason: `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Condition formed for ATM PE`,
         };
       }
     }
@@ -1672,7 +1672,7 @@ export function scanBtstScanner(
   let entrySpot = latestBar.close;
   let setupTriggerLevel: number | null = null;
   let spotSl = direction === 'CE' ? latestBar.low : latestBar.high;
-  let reason = `Awaiting 3:15 PM BTST condition: RSI(${cfg.rsiPeriod}) > 70 for ATM CE or < 30 for ATM PE (Current RSI: ${latestBar.rsi4.toFixed(1)})`;
+  let reason = `Awaiting 5m BTST condition after 3:20 PM: RSI(${cfg.rsiPeriod}) > 70 for ATM CE or < 30 for ATM PE (Current 5m RSI: ${latestBar.rsi4.toFixed(1)})`;
 
   if (btstTriggered !== null) {
     status = 'TRIGGERED';
@@ -1683,15 +1683,15 @@ export function scanBtstScanner(
     setupTriggerLevel = btstTriggered.triggerLevel;
     spotSl = btstTriggered.slSpot;
     reason = btstTriggered.reason;
-  } else if (armed1500 !== null && latestHhmm < '15:15') {
+  } else if (armed1515 !== null && latestHhmm < '15:20') {
     status = 'ARMED';
-    direction = armed1500.direction;
-    signalBar = armed1500.bar;
-    setupTime = armed1500.bar.time;
-    entrySpot = armed1500.bar.close;
-    setupTriggerLevel = armed1500.bar.close;
-    spotSl = armed1500.slSpot;
-    reason = `15:00 Pre-Alert (${armed1500.bar.time}): RSI(${cfg.rsiPeriod}) = ${armed1500.bar.rsi4.toFixed(1)} (${direction === 'CE' ? '> 70' : '< 30'}) → Triggers ATM ${direction} alert at 3:15 PM`;
+    direction = armed1515.direction;
+    signalBar = armed1515.bar;
+    setupTime = armed1515.bar.time;
+    entrySpot = armed1515.bar.close;
+    setupTriggerLevel = armed1515.bar.close;
+    spotSl = armed1515.slSpot;
+    reason = `5m 15:15 Pre-Alert (${armed1515.bar.time}): RSI(${cfg.rsiPeriod}) = ${armed1515.bar.rsi4.toFixed(1)} (${direction === 'CE' ? '> 70' : '< 30'}) → Triggers ATM ${direction} alert after 3:20 PM`;
   }
 
   const spotRisk = Number(
@@ -1728,13 +1728,13 @@ export function getBtstChecklist(
 ): IndicatorCheck[] {
   return [
     {
-      label: 'BTST Closing Window (15:15 – 15:30 IST)',
+      label: 'BTST Closing Window (5m · 15:20 – 15:30 IST)',
       bullish: scan.inBtstWindow && scan.direction === 'CE',
       bearish: scan.inBtstWindow && scan.direction === 'PE',
       valueText: scan.windowLabel,
     },
     {
-      label: `RSI(${cfg.rsiPeriod}) Threshold: > 70 for ATM CE · < 30 for ATM PE`,
+      label: `5m RSI(${cfg.rsiPeriod}) Threshold: > 70 for ATM CE · < 30 for ATM PE`,
       bullish: bar.rsi4 > 70,
       bearish: bar.rsi4 < 30,
       valueText: `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(2)} — ${
@@ -1746,15 +1746,15 @@ export function getBtstChecklist(
       }`,
     },
     {
-      label: 'Direct 3:15 PM Alert Trigger (No High / Low Breakout Wait)',
+      label: 'Direct 5m After 3:20 PM Alert Trigger (No H/L Breakout Wait)',
       bullish: scan.status === 'TRIGGERED' && scan.direction === 'CE',
       bearish: scan.status === 'TRIGGERED' && scan.direction === 'PE',
       valueText:
         scan.status === 'TRIGGERED'
-          ? `ALERT TRIGGERED: RSI(${cfg.rsiPeriod}) ${scan.direction === 'CE' ? '> 70' : '< 30'} → Buy ATM ${scan.direction}`
+          ? `ALERT TRIGGERED: 5m RSI(${cfg.rsiPeriod}) ${scan.direction === 'CE' ? '> 70' : '< 30'} → Buy ATM ${scan.direction}`
           : scan.status === 'ARMED'
-            ? `PRE-ARMED (15:00 RSI ${scan.direction === 'CE' ? '> 70' : '< 30'}) → Alert at 3:15 PM`
-            : 'Waiting for RSI > 70 (CE) or < 30 (PE) at 3:15 PM',
+            ? `PRE-ARMED (15:15 5m RSI ${scan.direction === 'CE' ? '> 70' : '< 30'}) → Alert after 3:20 PM`
+            : 'Waiting for 5m RSI > 70 (CE) or < 30 (PE) after 3:20 PM',
     },
     {
       label: 'Strike Selection: ATM Strike (CE = ATM / PE = ATM)',
@@ -2686,19 +2686,19 @@ export function buildTodayTradesForScanner(params: {
     } else if (scannerName === 'BTST (3:15 PM)' && !btstEnteredToday) {
       const { hhmm } = splitBarTime(b.time);
 
-      if (hhmm >= '15:15' && hhmm <= '15:30') {
+      if (hhmm >= '15:20' && hhmm <= '15:30') {
         if (b.rsi4 > 70) {
           triggered = true;
           direction = 'CE';
           entrySpot = b.close;
           spotSl = b.low;
-          reason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Place ATM CE`;
+          reason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (> 70) → Place ATM CE`;
         } else if (b.rsi4 < 30) {
           triggered = true;
           direction = 'PE';
           entrySpot = b.close;
           spotSl = b.high;
-          reason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Place ATM PE`;
+          reason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) = ${b.rsi4.toFixed(1)} (< 30) → Place ATM PE`;
         }
       }
     }
@@ -3811,7 +3811,7 @@ function runSingleScannerSixMonth(
     if (i >= allBars.length - 1) continue;
 
     if (isBtstScanner) {
-      if (hhmm < '15:15' || hhmm > '15:30') continue;
+      if (hhmm < '15:20' || hhmm > '15:30') continue;
       if (openPositions.length > 0 || btstEnteredDays.has(dayKey)) continue;
     } else {
       // Intraday entry window (09:15 to 15:00 IST)
@@ -3862,13 +3862,13 @@ function runSingleScannerSixMonth(
         direction = 'CE';
         entrySpot = b.close;
         spotSl = b.low;
-        logicReason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} > 70 -> ATM CE`;
+        logicReason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} > 70 -> ATM CE`;
       } else if (b.rsi4 < 30) {
         triggered = true;
         direction = 'PE';
         entrySpot = b.close;
         spotSl = b.high;
-        logicReason = `3:15 PM BTST Alert (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} < 30 -> ATM PE`;
+        logicReason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} < 30 -> ATM PE`;
       }
     }
 
@@ -4111,11 +4111,18 @@ function runSingleScannerSixMonth(
 export function runMultiScannerSixMonthBacktest(
   candles: Candle[],
   cfg: StrategyConfig,
-  applyRegimeGate = true
+  applyRegimeGate = true,
+  btstCandles5m?: Candle[]
 ): MultiScannerBacktestSummary {
   const allBars = computeBars(candles, cfg);
   const regimeLabels = precomputeSpotRegimeLabels(allBars);
   const uniqueDays = new Set(allBars.map((b) => splitBarTime(b.time).dayKey).filter(Boolean));
+
+  const hasDedicated5m = Array.isArray(btstCandles5m) && btstCandles5m.length >= 100;
+  const btstBars = hasDedicated5m ? computeBars(btstCandles5m, cfg) : allBars;
+  const btstRegimes = hasDedicated5m
+    ? precomputeSpotRegimeLabels(btstBars)
+    : regimeLabels;
 
   const fromDate = allBars[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
   const toDate = allBars[allBars.length - 1]?.time.split(' ').slice(0, 3).join(' ') ?? '';
@@ -4150,10 +4157,10 @@ export function runMultiScannerSixMonthBacktest(
       ),
       'BTST (3:15 PM)': runSingleScannerSixMonth(
         'BTST (3:15 PM)',
-        allBars,
+        btstBars,
         cfg,
-        regimeLabels,
-        applyRegimeGate
+        btstRegimes,
+        false
       ),
     },
   };

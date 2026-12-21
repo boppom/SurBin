@@ -23,6 +23,16 @@ interface BacktestDataMeta {
   error: string | null;
 }
 
+interface BtstBacktestMeta {
+  sourceLabel: string;
+  barCount: number;
+  tradingDays: number;
+  fromDate: string;
+  toDate: string;
+  loading: boolean;
+  error: string | null;
+}
+
 interface BacktestViewProps {
   multiSummary: MultiScannerBacktestSummary;
   selectedScanner: ScannerBacktestName;
@@ -30,7 +40,12 @@ interface BacktestViewProps {
   applyRegimeGate: boolean;
   onToggleRegimeGate: () => void;
   dataMeta: BacktestDataMeta;
+  btstMeta?: BtstBacktestMeta;
   onRefreshSixMonth: () => void;
+}
+
+function formatScannerDisplayName(name: ScannerBacktestName): string {
+  return name === 'BTST (3:15 PM)' ? 'BTST (3:20 PM · 5m)' : name;
 }
 
 const SCANNER_ORDER: ScannerBacktestName[] = [
@@ -59,7 +74,7 @@ const SCANNER_META: Record<
     color: '#D97706',
     badgeBg: 'bg-amber-50 text-amber-800 border-amber-200',
     borderActive: 'border-amber-600 ring-2 ring-amber-500/20',
-    shortDescription: 'Closing-window overnight momentum scanner for NIFTY ATM options.',
+    shortDescription: '5m closing-window (after 3:20 PM IST) overnight momentum scanner for NIFTY ATM options.',
   },
   'Keltner (50,1)': {
     color: '#059669',
@@ -95,6 +110,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
   applyRegimeGate,
   onToggleRegimeGate,
   dataMeta,
+  btstMeta,
   onRefreshSixMonth,
 }) => {
   const [tradeFilter, setTradeFilter] = useState<'ALL' | 'WINS' | 'LOSSES' | 'CE' | 'PE'>('ALL');
@@ -214,7 +230,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
       const pnlPct = calcCapitalPct(t.pnlInr, t.capitalRequired);
       return [
         t.tradeNo,
-        selectedScanner,
+        formatScannerDisplayName(selectedScanner),
         `"${t.entryTime}"`,
         `"${t.exitTime}"`,
         t.direction,
@@ -285,6 +301,15 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             {dataMeta.real15mCount > 0 &&
               ` (${dataMeta.real15mCount.toLocaleString('en-IN')} real 15m + ${dataMeta.expanded60mCount.toLocaleString('en-IN')} 60m→15m)`}
           </p>
+          {btstMeta && (btstMeta.loading || btstMeta.barCount > 0 || btstMeta.error) && (
+            <p className="text-[11px] font-mono text-amber-800">
+              {btstMeta.loading
+                ? 'BTST 5m 1Y feed: syncing...'
+                : btstMeta.barCount > 0
+                  ? `BTST (3:20 PM · 5m): ${btstMeta.sourceLabel} · ${btstMeta.barCount.toLocaleString('en-IN')} × 5m bars (${btstMeta.tradingDays} days: ${btstMeta.fromDate} → ${btstMeta.toDate}) · No regime gate`
+                  : `BTST 5m 1Y note: ${btstMeta.error}`}
+            </p>
+          )}
           {dataMeta.error && (
             <p className="text-xs text-amber-700 font-medium">
               Note: {dataMeta.error} (showing 1-year fallback dataset)
@@ -335,7 +360,9 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               {profitableScanners.length > 0 ? (
                 <>
                   #1 Best Performer:{' '}
-                  <span className="font-bold text-emerald-700">{sortedByPnl[0]}</span> (
+                  <span className="font-bold text-emerald-700">
+                    {formatScannerDisplayName(sortedByPnl[0])}
+                  </span> (
                   {formatInrSigned(multiSummary.reports[sortedByPnl[0]].netInr)}, Win{' '}
                   {multiSummary.reports[sortedByPnl[0]].winRate}%, PF{' '}
                   {multiSummary.reports[sortedByPnl[0]].profitFactor.toFixed(2)}) ·{' '}
@@ -376,7 +403,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-900">
-                    #{idx + 1} {name}
+                    #{idx + 1} {formatScannerDisplayName(name)}
                   </span>
                   <span
                     className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded ${
@@ -435,7 +462,9 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                       className="w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: meta.color }}
                     />
-                    <span className="text-sm font-bold text-slate-900">{name}</span>
+                    <span className="text-sm font-bold text-slate-900">
+                      {formatScannerDisplayName(name)}
+                    </span>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">{meta.shortDescription}</p>
                 </div>
@@ -519,7 +548,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500">
-            Intraday 09:15–15:00 · BTST 15:15–15:30 → Next 09:30 Exit
+            Intraday 09:15–15:00 (15m) · BTST 15:20–15:30 (5m) → Next 09:30 Exit
           </span>
         </div>
 
@@ -545,7 +574,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                       className="w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: SCANNER_META[name].color }}
                     />
-                    <span>{name}</span>
+                    <span>{formatScannerDisplayName(name)}</span>
                   </span>
                   <span
                     className={`font-mono tabular-nums text-sm font-extrabold ${
@@ -618,7 +647,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                           className="w-2.5 h-2.5 rounded-full"
                           style={{ backgroundColor: SCANNER_META[name].color }}
                         />
-                        <span>{name}</span>
+                        <span>{formatScannerDisplayName(name)}</span>
                       </span>
                     </td>
                     <td className="py-3 px-3 text-right text-slate-800 whitespace-nowrap">
@@ -717,7 +746,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                   style={{ backgroundColor: s.color }}
                 />
                 <span>
-                  {s.name}: {formatInrSigned(s.finalInr)}
+                  {formatScannerDisplayName(s.name)}: {formatInrSigned(s.finalInr)}
                 </span>
               </button>
             ))}
@@ -812,12 +841,15 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-bold text-slate-900">
-              Detailed Analytics: {selectedScanner}
+              Detailed Analytics: {formatScannerDisplayName(selectedScanner)}
             </h3>
             <span
               className={`px-2.5 py-0.5 text-[11px] font-mono font-semibold rounded border ${SCANNER_META[selectedScanner].badgeBg}`}
             >
-              {activeReport.barsTested.toLocaleString('en-IN')} Bars Tested
+              {activeReport.barsTested.toLocaleString('en-IN')}{' '}
+              {selectedScanner === 'BTST (3:15 PM)' && btstMeta && btstMeta.barCount > 0
+                ? '× 5m Bars Tested'
+                : 'Bars Tested'}
             </span>
           </div>
 
@@ -833,7 +865,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {name}
+                {formatScannerDisplayName(name)}
               </button>
             ))}
           </div>
@@ -912,7 +944,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Month-by-Month Performance — {selectedScanner}
+              Month-by-Month Performance — {formatScannerDisplayName(selectedScanner)}
             </h3>
             <p className="text-xs text-slate-500">
               Monthly trade frequency, win rate, net points, net P&amp;L (₹), and intra-month max drawdown
@@ -927,7 +959,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
 
         {activeReport.monthlyBreakdown.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500">
-            No trades triggered for {selectedScanner} in this 1-year window.
+            No trades triggered for {formatScannerDisplayName(selectedScanner)} in this 1-year window.
           </div>
         ) : (
           <>
@@ -1082,7 +1114,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              {selectedScanner} — 1-Year Trade Ledger ({filteredTrades.length} trades)
+              {formatScannerDisplayName(selectedScanner)} — 1-Year Trade Ledger ({filteredTrades.length} trades)
             </h3>
             <p className="text-xs text-slate-500">
               ATM Strike, Capital Required, Option Entry, SL/TSL, Target, Option Exit, and P&amp;L
