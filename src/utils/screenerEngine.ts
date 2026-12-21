@@ -1362,8 +1362,9 @@ export function scanRsiWmaScanner(
   cfg: StrategyConfig
 ): RsiWmaScanResult {
   const latestBar = bars[bars.length - 1];
-  const dayPrefix = latestBar.time.split(' ')[0] ?? 'D1';
-  const dayBars = bars.filter((b) => b.time.startsWith(`${dayPrefix} `));
+  const dayKey = splitBarTime(latestBar.time).dayKey;
+  const dayPrefix = dayKey || (latestBar.time.split(' ')[0] ?? 'D1');
+  const dayBars = bars.filter((b) => splitBarTime(b.time).dayKey === dayKey);
 
   type RsiActiveState = {
     status: 'TRIGGERED' | 'ARMED';
@@ -2312,8 +2313,8 @@ export function buildTodayTradesForScanner(params: {
   if (bars.length === 0) return [];
 
   const latestBar = bars[bars.length - 1];
-  const dayPrefix = latestBar.time.split(' ')[0] ?? 'D1';
-  const dayBars = bars.filter((b) => b.time.startsWith(`${dayPrefix} `));
+  const dayKey = splitBarTime(latestBar.time).dayKey;
+  const dayBars = bars.filter((b) => splitBarTime(b.time).dayKey === dayKey);
   const latestSpot = latestBar.close;
 
   const mapOptPrice = (
@@ -2840,6 +2841,51 @@ function splitBarTime(timeStr: string): { dayKey: string; hhmm: string } {
     dayKey: parts.slice(0, -1).join(' '),
     hhmm: parts[parts.length - 1] ?? '',
   };
+}
+
+export function aggregateCandlesTo1h(candles: Candle[]): Candle[] {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+  const sorted = [...candles].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
+  const buckets = new Map<string, Candle>();
+  const order: string[] = [];
+
+  for (const c of sorted) {
+    const { dayKey, hhmm } = splitBarTime(c.time);
+    const [hhStr, mmStr] = hhmm.split(':');
+    const hh = Number(hhStr);
+    const mm = Number(mmStr);
+    if (!Number.isFinite(hh) || !Number.isFinite(mm)) continue;
+    const totalMins = hh * 60 + mm;
+    if (totalMins < 9 * 60 + 15 || totalMins > 15 * 60 + 30) continue;
+    // Anchor NSE hourly candles starting at 09:15 (09:15, 10:15, 11:15, 12:15, 13:15, 14:15, 15:15)
+    const offset = Math.max(0, totalMins - (9 * 60 + 15));
+    const bucketIdx = Math.min(6, Math.floor(offset / 60));
+    const bucketStartMins = 9 * 60 + 15 + bucketIdx * 60;
+    const bHh = String(Math.floor(bucketStartMins / 60)).padStart(2, '0');
+    const bMm = String(bucketStartMins % 60).padStart(2, '0');
+    const key = `${dayKey}|${bHh}:${bMm}`;
+    const existing = buckets.get(key);
+    if (!existing) {
+      buckets.set(key, {
+        ...c,
+        time: dayKey ? `${dayKey} ${bHh}:${bMm}` : `${bHh}:${bMm}`,
+        open: Number(c.open.toFixed(2)),
+        high: Number(c.high.toFixed(2)),
+        low: Number(c.low.toFixed(2)),
+        close: Number(c.close.toFixed(2)),
+        volume: Math.max(0, c.volume ?? 0),
+      });
+      order.push(key);
+    } else {
+      existing.high = Number(Math.max(existing.high, c.high).toFixed(2));
+      existing.low = Number(Math.min(existing.low, c.low).toFixed(2));
+      existing.close = Number(c.close.toFixed(2));
+      existing.volume = (existing.volume ?? 0) + Math.max(0, c.volume ?? 0);
+      if (c.isClosed !== undefined) existing.isClosed = c.isClosed;
+    }
+  }
+
+  return order.map((k) => buckets.get(k)!);
 }
 
 function calcWilderRmaSeries(values: number[], period: number): number[] {
@@ -4112,7 +4158,8 @@ export function runMultiScannerSixMonthBacktest(
   candles: Candle[],
   cfg: StrategyConfig,
   applyRegimeGate = true,
-  btstCandles5m?: Candle[]
+  btstCandles5m?: Candle[],
+  rsiCandles60m?: Candle[]
 ): MultiScannerBacktestSummary {
   const allBars = computeBars(candles, cfg);
   const regimeLabels = precomputeSpotRegimeLabels(allBars);
@@ -4122,6 +4169,12 @@ export function runMultiScannerSixMonthBacktest(
   const btstBars = hasDedicated5m ? computeBars(btstCandles5m, cfg) : allBars;
   const btstRegimes = hasDedicated5m
     ? precomputeSpotRegimeLabels(btstBars)
+    : regimeLabels;
+
+  const hasDedicated60m = Array.isArray(rsiCandles60m) && rsiCandles60m.length >= 80;
+  const rsiBars = hasDedicated60m ? computeBars(rsiCandles60m, cfg) : allBars;
+  const rsiRegimes = hasDedicated60m
+    ? precomputeSpotRegimeLabels(rsiBars)
     : regimeLabels;
 
   const fromDate = allBars[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
@@ -4150,9 +4203,9 @@ export function runMultiScannerSixMonthBacktest(
       ),
       'RSI(4)/WMA(21)': runSingleScannerSixMonth(
         'RSI(4)/WMA(21)',
-        allBars,
+        rsiBars,
         cfg,
-        regimeLabels,
+        rsiRegimes,
         applyRegimeGate
       ),
       'BTST (3:15 PM)': runSingleScannerSixMonth(

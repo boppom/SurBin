@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BellRing, RefreshCw } from 'lucide-react';
 import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
 import {
+  aggregateCandlesTo1h,
   buildTodayTradesForScanner,
   calcCapitalPct,
   calculateRsiWmaOptionRisk,
@@ -88,8 +89,18 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
     activeSide === 'CE'
       ? activeChainQuote?.ceSymbol ?? null
       : activeChainQuote?.peSymbol ?? null;
+  const hourlyOptionCandlesBySymbol = useMemo(() => {
+    if (!liveOptionCandlesBySymbol) return undefined;
+    const out: Record<string, Candle[]> = {};
+    for (const [sym, rows] of Object.entries(liveOptionCandlesBySymbol)) {
+      if (Array.isArray(rows) && rows.length > 0) {
+        out[sym] = aggregateCandlesTo1h(rows);
+      }
+    }
+    return out;
+  }, [liveOptionCandlesBySymbol]);
   const realOptionCandles = activeContractSymbol
-    ? liveOptionCandlesBySymbol?.[activeContractSymbol]
+    ? hourlyOptionCandlesBySymbol?.[activeContractSymbol]
     : undefined;
 
   const contract = useMemo(
@@ -188,9 +199,9 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         cfg: config,
         liveChain: liveChainByWeek[config.expiryWeekOffset],
         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
-        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
+        realOptionCandlesBySymbol: hourlyOptionCandlesBySymbol,
       }),
-    [bars, config, liveChainByWeek, liveExpiryByWeek, liveOptionCandlesBySymbol]
+    [bars, config, liveChainByWeek, liveExpiryByWeek, hourlyOptionCandlesBySymbol]
   );
 
   const latestOpenTrade = useMemo(
@@ -326,7 +337,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               {scan.dayPrefix})
             </h2>
             <p className="text-xs text-slate-500">
-              Intraday 15m oscillator swing timeline for NIFTY spot &amp; ATM options.
+              Intraday 1h oscillator swing timeline for NIFTY spot &amp; ATM options.
             </p>
           </div>
           <button
@@ -648,6 +659,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               }}
               rsiPeriod={config.rsiPeriod}
               rsiWmaPeriod={config.rsiWmaPeriod}
+              timeframeLabel="1h"
             />
             <OptionStrikeChart
               bars={optionBars}
@@ -671,6 +683,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               showRsiOscillator={true}
               rsiPeriod={config.rsiPeriod}
               rsiWmaPeriod={config.rsiWmaPeriod}
+              timeframeLabel="1h"
             />
           </div>
         )}
@@ -698,6 +711,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             showRsiOscillator={true}
             rsiPeriod={config.rsiPeriod}
             rsiWmaPeriod={config.rsiWmaPeriod}
+            timeframeLabel="1h"
           />
         )}
 
@@ -719,6 +733,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             }}
             rsiPeriod={config.rsiPeriod}
             rsiWmaPeriod={config.rsiWmaPeriod}
+            timeframeLabel="1h"
           />
         )}
       </div>
@@ -749,10 +764,10 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       <section className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">
-            RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator Scanner
+            RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) (1h) Oscillator Scanner
           </h2>
           <p className="text-xs text-slate-500">
-            Fast intraday momentum oscillator scanner tracking NIFTY ATM option swings.
+            1-hour intraday momentum oscillator scanner tracking NIFTY ATM option swings.
           </p>
         </div>
         <button

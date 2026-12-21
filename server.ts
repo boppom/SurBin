@@ -709,6 +709,96 @@ async function startServer() {
     return out;
   };
 
+  const fetchNifty60mCandles = async (): Promise<CandlePoint[]> => {
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+      Accept: 'application/json',
+    };
+    const [idxRes, volRes] = await Promise.allSettled([
+      fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo', {
+        headers,
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch('https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=60m&range=1mo', {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      }),
+    ]);
+
+    if (idxRes.status !== 'fulfilled' || !idxRes.value.ok) {
+      return [];
+    }
+
+    const volMap = new Map<number, number>();
+    if (volRes.status === 'fulfilled' && volRes.value.ok) {
+      try {
+        const vj = (await volRes.value.json()) as YahooChartJson;
+        const vr = vj.chart?.result?.[0];
+        const vTs = vr?.timestamp ?? [];
+        const vQ = vr?.indicators?.quote?.[0]?.volume ?? [];
+        for (let i = 0; i < vTs.length; i++) {
+          const vol = vQ[i];
+          if (typeof vol === 'number' && vol > 0) {
+            volMap.set(Math.floor(vTs[i] / 3600) * 3600, Math.round(vol));
+          }
+        }
+      } catch {
+        // Optional volume proxy
+      }
+    }
+
+    const json = (await idxRes.value.json()) as YahooChartJson;
+    const r0 = json.chart?.result?.[0];
+    const tsArr = r0?.timestamp ?? [];
+    const q = r0?.indicators?.quote?.[0];
+    if (!q || tsArr.length === 0) return [];
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const out: CandlePoint[] = [];
+    for (let i = 0; i < tsArr.length; i++) {
+      const o = q.open?.[i];
+      const h = q.high?.[i];
+      const l = q.low?.[i];
+      const c = q.close?.[i];
+      const v = q.volume?.[i] ?? 0;
+      if (o == null || h == null || l == null || c == null) continue;
+      const ts = tsArr[i];
+      const { dayKey, hhmm } = getIstDateAndTime(ts);
+      if (hhmm < '09:15' || hhmm > '15:30') continue;
+      const bucket = Math.floor(ts / 3600) * 3600;
+      const mappedVol = v > 0 ? Math.round(v) : volMap.get(bucket) ?? 180000;
+
+      if (hhmm === '15:30' && out.length > 0) {
+        const prev = out[out.length - 1];
+        const prevMeta = typeof prev.ts === 'number' ? getIstDateAndTime(prev.ts) : null;
+        if (prevMeta && prevMeta.dayKey === dayKey && prevMeta.hhmm === '15:15') {
+          prev.high = Number(Math.max(prev.high, h).toFixed(2));
+          prev.low = Number(Math.min(prev.low, l).toFixed(2));
+          prev.close = Number(c.toFixed(2));
+          if (mappedVol > 0) prev.volume = prev.volume + mappedVol;
+          prev.isClosed = true;
+          continue;
+        }
+        continue;
+      }
+
+      out.push({
+        time: formatIstLabel(ts),
+        open: Number(o.toFixed(2)),
+        high: Number(h.toFixed(2)),
+        low: Number(l.toFixed(2)),
+        close: Number(c.toFixed(2)),
+        volume: mappedVol,
+        ts,
+        isClosed: hhmm === '15:15' ? nowSec >= ts + 900 : nowSec >= ts + 3600,
+      });
+    }
+    for (let k = 0; k < out.length - 1; k++) {
+      out[k].isClosed = true;
+    }
+    return out;
+  };
+
   app.get('/api/nifty-live', async (req, res) => {
     const requestedStrike = Number(req.query.strike) || 0;
     const requestedType = req.query.type === 'PE' ? 'PE' : 'CE';
@@ -720,9 +810,10 @@ async function startServer() {
       .filter(Boolean);
 
     try {
-      const [{ candles, spotSource }, candles5m] = await Promise.all([
+      const [{ candles, spotSource }, candles5m, candles60m] = await Promise.all([
         fetchNifty15mCandles(),
         fetchNifty5mCandles().catch(() => [] as CandlePoint[]),
+        fetchNifty60mCandles().catch(() => [] as CandlePoint[]),
       ]);
       const latestSpot = candles[candles.length - 1]?.close ?? 0;
       const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
@@ -757,6 +848,7 @@ async function startServer() {
         lastUpdatedIst,
         candles,
         candles5m,
+        candles60m,
       });
     } catch (err) {
       res.status(502).json({
@@ -1468,6 +1560,36 @@ async function startServer() {
         }
       }
 
+      const hourlyCandles: CandlePoint[] = [];
+      for (const hb of idx60) {
+        const { label, hhmm } = formatIstFull(hb.ts);
+        if (hhmm < '09:15' || hhmm > '15:30') continue;
+        const dateKey = label.split(' ').slice(0, 3).join(' ');
+        const vol =
+          hb.volume > 0 ? hb.volume : vol60Map.get(Math.floor(hb.ts / 3600) * 3600) ?? 180000;
+        if (hhmm === '15:30' && hourlyCandles.length > 0) {
+          const prev = hourlyCandles[hourlyCandles.length - 1];
+          const prevDay = prev.time.split(' ').slice(0, 3).join(' ');
+          if (prevDay === dateKey && prev.time.endsWith('15:15')) {
+            prev.high = Number(Math.max(prev.high, hb.high).toFixed(2));
+            prev.low = Number(Math.min(prev.low, hb.low).toFixed(2));
+            prev.close = Number(hb.close.toFixed(2));
+            prev.volume = prev.volume + Math.max(0, vol);
+            continue;
+          }
+          continue;
+        }
+        hourlyCandles.push({
+          time: label,
+          open: Number(hb.open.toFixed(2)),
+          high: Number(hb.high.toFixed(2)),
+          low: Number(hb.low.toFixed(2)),
+          close: Number(hb.close.toFixed(2)),
+          volume: Math.max(1000, vol),
+          ts: hb.ts,
+        });
+      }
+
       const combined = [...expandedBars, ...real15Bars];
       const fromDate = combined[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
       const toDate = combined[combined.length - 1]?.time.split(' ').slice(0, 3).join(' ') ?? '';
@@ -1477,9 +1599,11 @@ async function startServer() {
         source: 'yahoo_1y_hybrid_15m',
         real15mCount: real15Bars.length,
         expanded60mCount: expandedBars.length,
+        hourlyCount: hourlyCandles.length,
         fromDate,
         toDate,
         candles: combined,
+        hourlyCandles,
       });
     } catch (err) {
       res.status(502).json({

@@ -19,6 +19,7 @@ interface RsiWmaChartProps {
   };
   rsiPeriod: number;
   rsiWmaPeriod: number;
+  timeframeLabel?: string;
   headerActions?: React.ReactNode;
 }
 
@@ -28,6 +29,7 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
   optionSummary,
   rsiPeriod,
   rsiWmaPeriod,
+  timeframeLabel = '15m',
   headerActions,
 }) => {
   const visibleBars = useMemo(() => bars.slice(-45), [bars]);
@@ -118,7 +120,7 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
           {headerActions}
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              NIFTY50 15m · RSI({rsiPeriod}) &amp; WMA({rsiWmaPeriod}) Oscillator
+              NIFTY50 {timeframeLabel} · RSI({rsiPeriod}) &amp; WMA({rsiWmaPeriod}) Oscillator
             </h3>
             <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-xs text-slate-600 mt-0.5">
               <span className="font-semibold text-slate-900">{activeBar?.time}</span>

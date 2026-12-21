@@ -177,8 +177,14 @@ function expandHourlyBarTo15m(bar: {
   return subs;
 }
 
+interface HourlyCandlePoint extends CandlePoint {
+  ts?: number;
+}
+
 async function fetchSixMonthNifty15m(): Promise<{
   candles: CandlePoint[];
+  hourlyCandles: HourlyCandlePoint[];
+  hourlyCount: number;
   real15mCount: number;
   expanded60mCount: number;
   fromDate: string;
@@ -221,6 +227,35 @@ async function fetchSixMonthNifty15m(): Promise<{
     expandedBars.push(...expandHourlyBarTo15m({ ...hBar, volume: vol }));
   }
 
+  const hourlyCandles: HourlyCandlePoint[] = [];
+  for (const hb of idx60) {
+    const { label, dateKey, hhmm } = formatIstFullLabel(hb.ts);
+    if (hhmm < '09:15' || hhmm > '15:30') continue;
+    const vol =
+      hb.volume > 0 ? hb.volume : vol60Map.get(Math.floor(hb.ts / 3600) * 3600) ?? 180000;
+    if (hhmm === '15:30' && hourlyCandles.length > 0) {
+      const prev = hourlyCandles[hourlyCandles.length - 1];
+      const prevDay = prev.time.split(' ').slice(0, 3).join(' ');
+      if (prevDay === dateKey && prev.time.endsWith('15:15')) {
+        prev.high = Number(Math.max(prev.high, hb.high).toFixed(2));
+        prev.low = Number(Math.min(prev.low, hb.low).toFixed(2));
+        prev.close = Number(hb.close.toFixed(2));
+        prev.volume = prev.volume + Math.max(0, vol);
+        continue;
+      }
+      continue;
+    }
+    hourlyCandles.push({
+      time: label,
+      open: Number(hb.open.toFixed(2)),
+      high: Number(hb.high.toFixed(2)),
+      low: Number(hb.low.toFixed(2)),
+      close: Number(hb.close.toFixed(2)),
+      volume: Math.max(1000, vol),
+      ts: hb.ts,
+    });
+  }
+
   const real15Bars: CandlePoint[] = idx15.map((b) => {
     const vol =
       b.volume > 0
@@ -242,6 +277,8 @@ async function fetchSixMonthNifty15m(): Promise<{
 
   return {
     candles: combined,
+    hourlyCandles,
+    hourlyCount: hourlyCandles.length,
     real15mCount: real15Bars.length,
     expanded60mCount: expandedBars.length,
     fromDate,

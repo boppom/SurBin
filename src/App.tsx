@@ -108,7 +108,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'screener', label: 'EMA + ST Screener', icon: Activity },
   { id: 'keltner', label: 'Keltner (50,1) Scanner', icon: Layers },
-  { id: 'rsi_wma', label: 'RSI(4) + WMA(21)', icon: TrendingUp },
+  { id: 'rsi_wma', label: 'RSI(4) + WMA(21) (1h)', icon: TrendingUp },
   { id: 'btst', label: 'BTST (3:20 PM · 5m)', icon: Clock },
   { id: 'backtest', label: '1-Year Backtest', icon: BarChart3 },
   { id: 'journal', label: 'Trade Journal', icon: BookOpen },
@@ -353,6 +353,9 @@ export default function App() {
     loading: false,
     error: null,
   });
+  const [sixMonthHourlyCandles, setSixMonthHourlyCandles] = useState<Candle[] | undefined>(
+    undefined
+  );
   const [backtestScanner, setBacktestScanner] =
     useState<ScannerBacktestName>('RSI(4)/WMA(21)');
   const [backtestApplyRegimeGate, setBacktestApplyRegimeGate] = useState(true);
@@ -361,6 +364,9 @@ export default function App() {
     generateNiftyDataset('TWO_WAY_SWING')
   );
   const [candles5m, setCandles5m] = useState<Candle[]>(() =>
+    generateNiftyDataset('TWO_WAY_SWING')
+  );
+  const [candles60m, setCandles60m] = useState<Candle[]>(() =>
     generateNiftyDataset('TWO_WAY_SWING')
   );
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -467,6 +473,7 @@ export default function App() {
 
   const computedBars = useMemo(() => computeBars(candles, config), [candles, config]);
   const computedBars5m = useMemo(() => computeBars(candles5m, config), [candles5m, config]);
+  const computedBars60m = useMemo(() => computeBars(candles60m, config), [candles60m, config]);
   const latestBar = computedBars[computedBars.length - 1];
   const spotRegime = useMemo(() => classifySpotMarketRegime(computedBars), [computedBars]);
   const todayTrendTransitions = useMemo(
@@ -483,8 +490,8 @@ export default function App() {
     [computedBars, config]
   );
   const rsiScan = useMemo(
-    () => scanRsiWmaScanner(computedBars, config),
-    [computedBars, config]
+    () => scanRsiWmaScanner(computedBars60m, config),
+    [computedBars60m, config]
   );
   const btstScan = useMemo(
     () => scanBtstScanner(computedBars5m, config),
@@ -509,9 +516,10 @@ export default function App() {
         sixMonthCandles,
         config,
         backtestApplyRegimeGate,
-        btstYearCandles5m
+        btstYearCandles5m,
+        sixMonthHourlyCandles
       ),
-    [sixMonthCandles, config, backtestApplyRegimeGate, btstYearCandles5m]
+    [sixMonthCandles, config, backtestApplyRegimeGate, btstYearCandles5m, sixMonthHourlyCandles]
   );
 
   const fetchBtstYearBacktest = async () => {
@@ -567,12 +575,16 @@ export default function App() {
         real15mCount?: number;
         expanded60mCount?: number;
         candles?: Candle[];
+        hourlyCandles?: Candle[];
         error?: string;
       };
       if (!resp.ok || !data.ok || !data.candles || data.candles.length < 100) {
         throw new Error(data.error ?? '1-year history feed unavailable');
       }
       setSixMonthCandles(data.candles);
+      if (data.hourlyCandles && data.hourlyCandles.length >= 80) {
+        setSixMonthHourlyCandles(data.hourlyCandles);
+      }
       setSixMonthMeta({
         sourceLabel: 'Yahoo Finance Live Hybrid (60d 15m + 1Y 60m)',
         real15mCount: data.real15mCount ?? 0,
@@ -1222,6 +1234,7 @@ export default function App() {
         lastUpdatedIst?: string;
         candles?: Candle[];
         candles5m?: Candle[];
+        candles60m?: Candle[];
         error?: string;
       };
 
@@ -1283,6 +1296,11 @@ export default function App() {
       } else {
         setCandles5m(primaryData.candles);
       }
+      if (primaryData.candles60m && primaryData.candles60m.length >= 30) {
+        setCandles60m(primaryData.candles60m);
+      } else {
+        setCandles60m(primaryData.candles);
+      }
 
       const scan = scanDayFromFirstCandle(primaryData.candles, config);
       const verdict = getRealtimeEmaVerdict(scan);
@@ -1291,8 +1309,12 @@ export default function App() {
         primaryData.candles5m && primaryData.candles5m.length >= 30
           ? computeBars(primaryData.candles5m, config)
           : liveComputed;
+      const liveComputed60m =
+        primaryData.candles60m && primaryData.candles60m.length >= 30
+          ? computeBars(primaryData.candles60m, config)
+          : liveComputed;
       const kcLive = scanKeltnerScanner(liveComputed, config);
-      const rsiLive = scanRsiWmaScanner(liveComputed, config);
+      const rsiLive = scanRsiWmaScanner(liveComputed60m, config);
       const btstLive = scanBtstScanner(liveComputed5m, config);
       const currBar = scan.latestBar;
       const dir = verdict.direction;
@@ -1493,10 +1515,10 @@ export default function App() {
       }
       setJournal((prev) => prev.map(updateOpenOrder));
 
-      // Fetch real 15m option OHLC for all intraday RSI(4)/WMA(21) trade strikes & active RSI setup if not yet cached
+      // Fetch real option OHLC for all intraday RSI(4)/WMA(21) (1h) trade strikes & active RSI setup if not yet cached
       const rsiDayTradesPreview = buildTodayTradesForScanner({
         scannerName: 'RSI(4)/WMA(21)',
-        bars: liveComputed,
+        bars: liveComputed60m,
         cfg: config,
         liveChain: nextChains[expIdx],
         liveExpiryIso: nextExpiries[expIdx],
@@ -1571,7 +1593,12 @@ export default function App() {
         const autoSynced = scanners.flatMap((targetScanner) =>
           buildTodayTradesForScanner({
             scannerName: targetScanner,
-            bars: targetScanner === 'BTST (3:15 PM)' ? liveComputed5m : liveComputed,
+            bars:
+              targetScanner === 'BTST (3:15 PM)'
+                ? liveComputed5m
+                : targetScanner === 'RSI(4)/WMA(21)'
+                  ? liveComputed60m
+                  : liveComputed,
             cfg: config,
             liveChain: nextChains[expIdx],
             liveExpiryIso: nextExpiries[expIdx],
@@ -1913,7 +1940,7 @@ export default function App() {
             kind: 'armed',
             direction: rsiLive.direction,
             timestamp: rsiLive.signalTime,
-            title: `RSI/WMA ARMED ${rsiLive.direction} · ${rsiCon.displayName}`,
+            title: `RSI/WMA (1h) ARMED ${rsiLive.direction} · ${rsiCon.displayName}`,
             detail: rsiLive.reason,
             strikeLabel: rsiCon.displayName,
             tabTarget: 'rsi_wma',
@@ -1923,7 +1950,7 @@ export default function App() {
               'RSI_WMA',
               rsiLive.direction === 'CE',
               'alert',
-              voiceEnabled ? `RSI WMA armed ${rsiLive.direction}` : undefined
+              voiceEnabled ? `RSI WMA 1 hour armed ${rsiLive.direction}` : undefined
             );
           }
         }
@@ -1941,7 +1968,7 @@ export default function App() {
             kind: 'entry',
             direction: rsiLive.direction,
             timestamp: rsiLive.signalTime,
-            title: `RSI/WMA ENTRY · BUY ${rsiCon.displayName}`,
+            title: `RSI/WMA (1h) ENTRY · BUY ${rsiCon.displayName}`,
             detail: rsiLive.reason,
             strikeLabel: rsiCon.displayName,
             tabTarget: 'rsi_wma',
@@ -1951,7 +1978,7 @@ export default function App() {
               'RSI_WMA',
               rsiLive.direction === 'CE',
               'entry',
-              voiceEnabled ? `RSI WMA entry ${rsiLive.direction}` : undefined
+              voiceEnabled ? `RSI WMA 1 hour entry ${rsiLive.direction}` : undefined
             );
           }
         }
@@ -2688,7 +2715,7 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                RSI(4)/WMA(21)
+                RSI(4)/WMA(21) (1h)
               </button>
               <button
                 type="button"
@@ -3283,7 +3310,7 @@ export default function App() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Selected Scanner · RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator (15m)
+                      Selected Scanner · RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator (1h)
                     </span>
                     <span
                       className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
@@ -3323,7 +3350,7 @@ export default function App() {
                     {rsiScan.signalTime} · {rsiScan.reason}
                   </p>
                   <p className="text-[11px] font-medium text-slate-700 mt-1">
-                    Fast intraday momentum oscillator scanner tracking NIFTY ATM option swings.
+                    1-hour momentum oscillator scanner tracking NIFTY ATM option swings.
                   </p>
                 </div>
               ) : (
@@ -4163,7 +4190,7 @@ export default function App() {
 
           {activeTab === 'rsi_wma' && (
             <RsiWmaScannerView
-              bars={computedBars}
+              bars={computedBars60m}
               config={config}
               onChangeConfig={setConfig}
               liveChainByWeek={liveChainByWeek}
@@ -4320,7 +4347,12 @@ export default function App() {
                     onClick={() => {
                       const todayEntries = buildTodayTradesForScanner({
                         scannerName: journalTab,
-                        bars: journalTab === 'BTST (3:15 PM)' ? computedBars5m : computedBars,
+                        bars:
+                          journalTab === 'BTST (3:15 PM)'
+                            ? computedBars5m
+                            : journalTab === 'RSI(4)/WMA(21)'
+                              ? computedBars60m
+                              : computedBars,
                         cfg: config,
                         liveChain: liveChainByWeek[config.expiryWeekOffset],
                         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
@@ -4333,7 +4365,12 @@ export default function App() {
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
                       Sync Today&apos;s{' '}
-                      {journalTab === 'BTST (3:15 PM)' ? 'BTST 3:20 (5m)' : journalTab} Entries
+                      {journalTab === 'BTST (3:15 PM)'
+                        ? 'BTST 3:20 (5m)'
+                        : journalTab === 'RSI(4)/WMA(21)'
+                          ? 'RSI/WMA (1h)'
+                          : journalTab}{' '}
+                      Entries
                     </span>
                   </button>
                   <button
@@ -4354,7 +4391,12 @@ export default function App() {
                       }
                       className="px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer whitespace-nowrap"
                     >
-                      Clear {journalTab === 'BTST (3:15 PM)' ? 'BTST 3:20 (5m)' : journalTab}
+                      Clear{' '}
+                      {journalTab === 'BTST (3:15 PM)'
+                        ? 'BTST 3:20 (5m)'
+                        : journalTab === 'RSI(4)/WMA(21)'
+                          ? 'RSI/WMA (1h)'
+                          : journalTab}
                     </button>
                   )}
                 </div>
@@ -4364,7 +4406,7 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/80 rounded-xl w-full sm:w-fit">
                 {(
                   [
-                    { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (${journalCounts.rsi})` },
+                    { id: 'RSI(4)/WMA(21)', label: `RSI(4) + WMA(21) (1h) (${journalCounts.rsi})` },
                     { id: 'BTST (3:15 PM)', label: `BTST 3:20 (5m) (${journalCounts.btst})` },
                     { id: 'Keltner (50,1)', label: `Keltner (50,1) (${journalCounts.kc})` },
                     { id: 'EMA+ST', label: `EMA 9/21 + ST (${journalCounts.ema})` },

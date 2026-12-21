@@ -45,7 +45,9 @@ interface BacktestViewProps {
 }
 
 function formatScannerDisplayName(name: ScannerBacktestName): string {
-  return name === 'BTST (3:15 PM)' ? 'BTST (3:20 PM · 5m)' : name;
+  if (name === 'BTST (3:15 PM)') return 'BTST (3:20 PM · 5m)';
+  if (name === 'RSI(4)/WMA(21)') return 'RSI(4)/WMA(21) (1h)';
+  return name;
 }
 
 const SCANNER_ORDER: ScannerBacktestName[] = [
@@ -68,7 +70,7 @@ const SCANNER_META: Record<
     color: '#7C3AED',
     badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
     borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
-    shortDescription: 'Fast intraday momentum oscillator scanner for NIFTY ATM option swings.',
+    shortDescription: '1-hour momentum oscillator scanner for NIFTY ATM option swings.',
   },
   'BTST (3:15 PM)': {
     color: '#D97706',
@@ -310,6 +312,11 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                   : `BTST 5m 1Y note: ${btstMeta.error}`}
             </p>
           )}
+          {multiSummary.reports['RSI(4)/WMA(21)'].barsTested > 0 && (
+            <p className="text-[11px] font-mono text-violet-800">
+              RSI(4)/WMA(21) (1h): {multiSummary.reports['RSI(4)/WMA(21)'].barsTested.toLocaleString('en-IN')} × 1h bars (Yahoo 1Y real hourly)
+            </p>
+          )}
           {dataMeta.error && (
             <p className="text-xs text-amber-700 font-medium">
               Note: {dataMeta.error} (showing 1-year fallback dataset)
@@ -548,7 +555,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500">
-            Intraday 09:15–15:00 (15m) · BTST 15:20–15:30 (5m) → Next 09:30 Exit
+            EMA+ST / KC (15m) · RSI/WMA (1h) · BTST 15:20–15:30 (5m) → Next 09:30 Exit
           </span>
         </div>
 
@@ -849,7 +856,9 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               {activeReport.barsTested.toLocaleString('en-IN')}{' '}
               {selectedScanner === 'BTST (3:15 PM)' && btstMeta && btstMeta.barCount > 0
                 ? '× 5m Bars Tested'
-                : 'Bars Tested'}
+                : selectedScanner === 'RSI(4)/WMA(21)'
+                  ? '× 1h Bars Tested'
+                  : 'Bars Tested'}
             </span>
           </div>
 

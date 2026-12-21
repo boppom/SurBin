@@ -24,6 +24,7 @@ interface OptionStrikeChartProps {
   target2Premium?: number;
   target2Label?: string;
   targetLabel?: string;
+  timeframeLabel?: string;
 }
 
 export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
@@ -48,6 +49,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
   target2Premium,
   target2Label,
   targetLabel,
+  timeframeLabel = '15m',
 }) => {
   const defaultRsi = showRsiOscillator ?? strategyMode === 'rsi_wma';
   const [rsiVisible, setRsiVisible] = useState<boolean>(defaultRsi);
@@ -204,7 +206,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
-                {strikeLabel} (15m Option Chart{expiryBadge ? ` · ${expiryBadge}` : ''})
+                {strikeLabel} ({timeframeLabel} Option Chart{expiryBadge ? ` · ${expiryBadge}` : ''})
               </h3>
               <CopyStrikeButton copyText={strikeLabel} />
             </div>

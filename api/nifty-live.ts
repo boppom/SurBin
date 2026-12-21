@@ -628,9 +628,122 @@ export default async function handler(
       return out;
     };
 
-    const [candles, candles5m] = await Promise.all([
+    const fetch60mCandles = async (): Promise<CandlePoint[]> => {
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+        Accept: 'application/json',
+      };
+      const getIstParts = (epochSec: number) => {
+        const parts = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }).formatToParts(new Date(epochSec * 1000));
+        const g = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+        return {
+          dayKey: `${g('year')}-${g('month')}-${g('day')}`,
+          hhmm: `${g('hour')}:${g('minute')}`,
+        };
+      };
+      type Yahoo60Json = {
+        chart?: {
+          result?: Array<{
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const [idxRes, volRes] = await Promise.allSettled([
+        fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo', {
+          headers,
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch('https://query1.finance.yahoo.com/v8/finance/chart/NIFTYBEES.NS?interval=60m&range=1mo', {
+          headers,
+          signal: AbortSignal.timeout(6000),
+        }),
+      ]);
+      if (idxRes.status !== 'fulfilled' || !idxRes.value.ok) return [];
+      const volMap = new Map<number, number>();
+      if (volRes.status === 'fulfilled' && volRes.value.ok) {
+        try {
+          const vj = (await volRes.value.json()) as Yahoo60Json;
+          const vr = vj.chart?.result?.[0];
+          const vTs = vr?.timestamp ?? [];
+          const vQ = vr?.indicators?.quote?.[0]?.volume ?? [];
+          for (let i = 0; i < vTs.length; i++) {
+            const vol = vQ[i];
+            if (typeof vol === 'number' && vol > 0) {
+              volMap.set(Math.floor(vTs[i] / 3600) * 3600, Math.round(vol));
+            }
+          }
+        } catch {
+          // Optional volume proxy
+        }
+      }
+      const json = (await idxRes.value.json()) as Yahoo60Json;
+      const r0 = json.chart?.result?.[0];
+      const tsArr = r0?.timestamp ?? [];
+      const q = r0?.indicators?.quote?.[0];
+      if (!q || tsArr.length === 0) return [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      const out: CandlePoint[] = [];
+      for (let i = 0; i < tsArr.length; i++) {
+        const o = q.open?.[i];
+        const h = q.high?.[i];
+        const l = q.low?.[i];
+        const c = q.close?.[i];
+        const v = q.volume?.[i] ?? 0;
+        if (o == null || h == null || l == null || c == null) continue;
+        const ts = tsArr[i];
+        const { dayKey, hhmm } = getIstParts(ts);
+        if (hhmm < '09:15' || hhmm > '15:30') continue;
+        const bucket = Math.floor(ts / 3600) * 3600;
+        const mappedVol = v > 0 ? Math.round(v) : volMap.get(bucket) ?? 180000;
+        if (hhmm === '15:30' && out.length > 0) {
+          const prev = out[out.length - 1];
+          const prevMeta = typeof prev.ts === 'number' ? getIstParts(prev.ts) : null;
+          if (prevMeta && prevMeta.dayKey === dayKey && prevMeta.hhmm === '15:15') {
+            prev.high = Number(Math.max(prev.high, h).toFixed(2));
+            prev.low = Number(Math.min(prev.low, l).toFixed(2));
+            prev.close = Number(c.toFixed(2));
+            if (mappedVol > 0) prev.volume = prev.volume + mappedVol;
+            prev.isClosed = true;
+            continue;
+          }
+          continue;
+        }
+        out.push({
+          time: formatIstLabel(ts),
+          open: Number(o.toFixed(2)),
+          high: Number(h.toFixed(2)),
+          low: Number(l.toFixed(2)),
+          close: Number(c.toFixed(2)),
+          volume: mappedVol,
+          ts,
+          isClosed: hhmm === '15:15' ? nowSec >= ts + 900 : nowSec >= ts + 3600,
+        });
+      }
+      for (let k = 0; k < out.length - 1; k++) out[k].isClosed = true;
+      return out;
+    };
+
+    const [candles, candles5m, candles60m] = await Promise.all([
       fetchYahooNifty15m(),
       fetch5mCandles().catch(() => [] as CandlePoint[]),
+      fetch60mCandles().catch(() => [] as CandlePoint[]),
     ]);
     const latestSpot = candles[candles.length - 1]?.close ?? 0;
     const atmStrike = requestedStrike || Math.round(latestSpot / 50) * 50;
@@ -664,6 +777,7 @@ export default async function handler(
       lastUpdatedIst,
       candles,
       candles5m,
+      candles60m,
     });
   } catch (err) {
     res.status(502).json({
