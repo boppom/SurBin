@@ -50,6 +50,7 @@ import { OptionStrikeChart } from './components/OptionStrikeChart';
 import { RsiWmaScannerView } from './components/RsiWmaScannerView';
 import { StrategyConfigPanel } from './components/StrategyConfigPanel';
 import { TodayTradesPnLCard } from './components/TodayTradesPnLCard';
+import { FyersConnectionCard, FyersSessionStatus } from './components/FyersConnectionCard';
 import {
   AlertFeedItem,
   AlertOrder,
@@ -317,6 +318,107 @@ export default function App() {
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<StrategyConfig>(DEFAULT_CONFIG);
+  const [fyersStatus, setFyersStatus] = useState<FyersSessionStatus>({
+    loading: true,
+    connected: false,
+    configured: false,
+    proxyConfigured: false,
+    proxyHost: null,
+    appIdMasked: '',
+    redirectUriConfigured: false,
+    expiresAtIst: null,
+    missingEnv: [],
+    notice: null,
+  });
+
+  const refreshFyersStatus = async (
+    noticeOverride?: { type: 'success' | 'error'; text: string } | null
+  ) => {
+    try {
+      const res = await fetch('/api/fyers/status', { credentials: 'include' });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        connected?: boolean;
+        configured?: boolean;
+        proxyConfigured?: boolean;
+        proxyHost?: string | null;
+        appIdMasked?: string;
+        redirectUriConfigured?: boolean;
+        expiresAtIst?: string | null;
+        missingEnv?: string[];
+      };
+      setFyersStatus((prev) => ({
+        loading: false,
+        connected: Boolean(data.connected),
+        configured: Boolean(data.configured),
+        proxyConfigured: Boolean(data.proxyConfigured),
+        proxyHost: data.proxyHost ?? null,
+        appIdMasked: data.appIdMasked ?? '',
+        redirectUriConfigured: Boolean(data.redirectUriConfigured),
+        expiresAtIst: data.expiresAtIst ?? null,
+        missingEnv: Array.isArray(data.missingEnv) ? data.missingEnv : [],
+        notice: noticeOverride !== undefined ? noticeOverride : prev.notice,
+      }));
+    } catch {
+      setFyersStatus((prev) => ({ ...prev, loading: false }));
+    }
+  };
+
+  const handleLogoutFyers = async () => {
+    try {
+      await fetch('/api/fyers/logout', { method: 'POST', credentials: 'include' });
+    } finally {
+      await refreshFyersStatus({ type: 'success', text: 'Fyers session disconnected.' });
+    }
+  };
+
+  useEffect(() => {
+    let initialNotice: { type: 'success' | 'error'; text: string } | null = null;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const fyersFlag = params.get('fyers');
+      const fyersMsg = params.get('fyers_msg');
+      if (fyersFlag === 'connected') {
+        initialNotice = {
+          type: 'success',
+          text: 'Fyers API v3 connected securely. Session expires daily at 6:30 AM IST.',
+        };
+        setActiveTab('rsi_wma');
+      } else if (fyersFlag === 'error') {
+        initialNotice = {
+          type: 'error',
+          text: fyersMsg || 'Fyers login failed. Please try again.',
+        };
+      }
+      if (fyersFlag || fyersMsg) {
+        params.delete('fyers');
+        params.delete('fyers_msg');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+    void refreshFyersStatus(initialNotice);
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data as { type?: string; success?: boolean; error?: string } | null;
+      if (payload?.type !== 'FYERS_OAUTH_RESULT') return;
+      if (payload.success) {
+        void refreshFyersStatus({
+          type: 'success',
+          text: 'Fyers API v3 connected securely. Session expires daily at 6:30 AM IST.',
+        });
+      } else {
+        void refreshFyersStatus({
+          type: 'error',
+          text: payload.error || 'Fyers login failed.',
+        });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
   const [sixMonthCandles, setSixMonthCandles] = useState<Candle[]>(() =>
     generateOneYearFallbackCandles()
   );
@@ -2732,6 +2834,27 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setActiveTab('rsi_wma')}
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                fyersStatus.connected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+              title="Open Fyers API v3 connection & static IP controls"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  fyersStatus.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                }`}
+              />
+              <span className="sm:hidden">{fyersStatus.connected ? 'Fyers' : 'Fyers Off'}</span>
+              <span className="hidden sm:inline">
+                {fyersStatus.connected ? 'Fyers Connected' : 'Fyers Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -2764,6 +2887,19 @@ export default function App() {
 
         {/* Viewport Body */}
         <main className="flex-1 p-3 sm:p-5 pb-20 md:pb-6 max-w-7xl w-full mx-auto space-y-4 overflow-x-hidden">
+          {(activeTab === 'screener' ||
+            activeTab === 'keltner' ||
+            activeTab === 'btst') && (
+            <FyersConnectionCard
+              compact
+              status={fyersStatus}
+              onRefreshStatus={() => {
+                void refreshFyersStatus();
+              }}
+              onLogout={handleLogoutFyers}
+            />
+          )}
+
           {(activeTab === 'screener' ||
             activeTab === 'keltner' ||
             activeTab === 'rsi_wma' ||
@@ -4198,6 +4334,11 @@ export default function App() {
               liveOptionCandlesBySymbol={liveOptionCandlesBySymbol}
               liveFeedActive={liveFeedActive}
               syncingLive={syncingLive}
+              fyersStatus={fyersStatus}
+              onRefreshFyersStatus={() => {
+                void refreshFyersStatus();
+              }}
+              onLogoutFyers={handleLogoutFyers}
               onSyncLiveMarket={(weekOffsetOverride) => {
                 void handleSyncLiveMarket(weekOffsetOverride);
               }}
@@ -4744,7 +4885,15 @@ export default function App() {
           )}
 
           {activeTab === 'config' && (
-            <StrategyConfigPanel config={config} onChange={setConfig} />
+            <StrategyConfigPanel
+              config={config}
+              onChange={setConfig}
+              fyersStatus={fyersStatus}
+              onRefreshFyersStatus={() => {
+                void refreshFyersStatus();
+              }}
+              onLogoutFyers={handleLogoutFyers}
+            />
           )}
 
           {activeTab === 'mapping' && <ChartMappingView />}

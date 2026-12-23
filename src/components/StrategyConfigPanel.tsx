@@ -2,15 +2,22 @@ import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { ExecutionMode, StrategyConfig } from '../types/screener';
 import { DEFAULT_CONFIG } from '../utils/screenerEngine';
+import { FyersConnectionCard, FyersSessionStatus } from './FyersConnectionCard';
 
 interface StrategyConfigPanelProps {
   config: StrategyConfig;
   onChange: (next: StrategyConfig) => void;
+  fyersStatus?: FyersSessionStatus;
+  onRefreshFyersStatus?: () => void;
+  onLogoutFyers?: () => Promise<void>;
 }
 
 export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
   config,
   onChange,
+  fyersStatus,
+  onRefreshFyersStatus,
+  onLogoutFyers,
 }) => {
   const updateField = <K extends keyof StrategyConfig>(
     key: K,
@@ -39,6 +46,14 @@ export const StrategyConfigPanel: React.FC<StrategyConfigPanelProps> = ({
           <span>Reset Defaults</span>
         </button>
       </div>
+
+      {fyersStatus && onRefreshFyersStatus && onLogoutFyers && (
+        <FyersConnectionCard
+          status={fyersStatus}
+          onRefreshStatus={onRefreshFyersStatus}
+          onLogout={onLogoutFyers}
+        />
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Execution Mode & Alert Channels */}

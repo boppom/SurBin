@@ -104,6 +104,7 @@ export interface ComputedBar extends Candle {
   rsiSetupHigh: number | null;
   rsiSetupLow: number | null;
   rsiSlLevel: number | null;
+  rsiSetupTime?: string | null;
   rsiReason: string;
   emaBull: boolean;
   emaBear: boolean;

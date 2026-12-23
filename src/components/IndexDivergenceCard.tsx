@@ -238,14 +238,18 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 font-bold ${
-                    liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                    liveTick.niftyColor === 'GREEN'
+                      ? 'text-emerald-700'
+                      : liveTick.niftyColor === 'RED'
+                        ? 'text-red-700'
+                        : 'text-slate-600'
                   }`}
                 >
                   {liveTick.niftyColor === 'GREEN' ? (
                     <TrendingUp className="w-3 h-3" />
-                  ) : (
+                  ) : liveTick.niftyColor === 'RED' ? (
                     <TrendingDown className="w-3 h-3" />
-                  )}
+                  ) : null}
                   <span>{liveTick.niftyColor}</span>
                 </span>
               </div>
@@ -255,7 +259,11 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
               <div className="flex items-center justify-between gap-2 text-[11px] mt-0.5">
                 <span
                   className={`font-bold ${
-                    liveTick.niftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                    liveTick.niftyColor === 'GREEN'
+                      ? 'text-emerald-700'
+                      : liveTick.niftyColor === 'RED'
+                        ? 'text-red-700'
+                        : 'text-slate-600'
                   }`}
                 >
                   {formatSignedNumber(liveTick.niftyChange)} ({formatSignedPct(liveTick.niftyChangePct)})
@@ -273,14 +281,18 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
                 </span>
                 <span
                   className={`inline-flex items-center gap-1 font-bold ${
-                    liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                    liveTick.bankNiftyColor === 'GREEN'
+                      ? 'text-emerald-700'
+                      : liveTick.bankNiftyColor === 'RED'
+                        ? 'text-red-700'
+                        : 'text-slate-600'
                   }`}
                 >
                   {liveTick.bankNiftyColor === 'GREEN' ? (
                     <TrendingUp className="w-3 h-3" />
-                  ) : (
+                  ) : liveTick.bankNiftyColor === 'RED' ? (
                     <TrendingDown className="w-3 h-3" />
-                  )}
+                  ) : null}
                   <span>{liveTick.bankNiftyColor}</span>
                 </span>
               </div>
@@ -290,7 +302,11 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
               <div className="flex items-center justify-between gap-2 text-[11px] mt-0.5">
                 <span
                   className={`font-bold ${
-                    liveTick.bankNiftyColor === 'GREEN' ? 'text-emerald-700' : 'text-red-700'
+                    liveTick.bankNiftyColor === 'GREEN'
+                      ? 'text-emerald-700'
+                      : liveTick.bankNiftyColor === 'RED'
+                        ? 'text-red-700'
+                        : 'text-slate-600'
                   }`}
                 >
                   {formatSignedNumber(liveTick.bankNiftyChange)} ({formatSignedPct(liveTick.bankNiftyChangePct)})
@@ -343,7 +359,11 @@ export const IndexDivergenceCard: React.FC<IndexDivergenceCardProps> = ({
             </div>
           ) : (
             <p className="text-[11px] text-slate-600 font-mono">
-              Aligned since 09:15 IST — both indices are {selectedDay.currentOrCloseState === 'BOTH_GREEN' ? 'GREEN' : 'RED'} together.
+              {selectedDay.currentOrCloseState === 'BOTH_GREEN'
+                ? 'Aligned since 09:15 IST — both indices are GREEN together.'
+                : selectedDay.currentOrCloseState === 'BOTH_RED'
+                  ? 'Aligned since 09:15 IST — both indices are RED together.'
+                  : 'No diversion recorded since 09:15 IST.'}
             </p>
           )}
         </div>

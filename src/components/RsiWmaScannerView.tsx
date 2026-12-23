@@ -15,6 +15,7 @@ import { CopyStrikeButton } from './CopyStrikeButton';
 import { OptionStrikeChart } from './OptionStrikeChart';
 import { RsiWmaChart } from './RsiWmaChart';
 import { TodayTradesPnLCard } from './TodayTradesPnLCard';
+import { FyersConnectionCard, FyersSessionStatus } from './FyersConnectionCard';
 
 interface LiveChainQuote {
   ceLtp: number | null;
@@ -51,6 +52,9 @@ interface RsiWmaScannerViewProps {
   }) => void;
   onSyncTodayToJournal?: (trades: TodayTradeEntry[]) => void;
   onOpenJournal?: () => void;
+  fyersStatus?: FyersSessionStatus;
+  onRefreshFyersStatus?: () => void;
+  onLogoutFyers?: () => Promise<void>;
 }
 
 export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
@@ -65,6 +69,9 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
   onLogRsiAlert,
   onSyncTodayToJournal,
   onOpenJournal,
+  fyersStatus,
+  onRefreshFyersStatus,
+  onLogoutFyers,
 }) => {
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
 
@@ -328,6 +335,23 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {fyersStatus && onRefreshFyersStatus && onLogoutFyers && (
+        <FyersConnectionCard
+          compact
+          status={fyersStatus}
+          onRefreshStatus={onRefreshFyersStatus}
+          onLogout={onLogoutFyers}
+          orderDraft={{
+            symbol: activeContractSymbol ?? contract.symbol,
+            displayName: contract.displayName,
+            qty: contract.quantity,
+            side: 1,
+            estPrice: effectiveEntryPremium,
+            scannerTag: 'RSIWMA1H',
+          }}
+        />
+      )}
+
       {/* 1. TOP: RSI(4) / WMA(21) Day Timeline */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">

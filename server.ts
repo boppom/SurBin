@@ -3,6 +3,14 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  handleFyersCallback,
+  handleFyersCheckIp,
+  handleFyersLogin,
+  handleFyersLogout,
+  handleFyersOrder,
+  handleFyersStatus,
+} from './api/fyers/_shared.js';
 
 dotenv.config();
 
@@ -618,7 +626,31 @@ async function fetchLiveOptionChain(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
+
+  // Fyers API v3 OAuth & TrueIP Static Proxy Routes (orders & check-ip only use TRUEIP_PROXY_URL)
+  app.get('/api/fyers/login', (req, res) => {
+    void handleFyersLogin(req, res);
+  });
+  app.get('/api/fyers/callback', (req, res) => {
+    void handleFyersCallback(req, res);
+  });
+  app.get('/api/fyers/callback/', (req, res) => {
+    void handleFyersCallback(req, res);
+  });
+  app.get('/api/fyers/status', (req, res) => {
+    void handleFyersStatus(req, res);
+  });
+  app.post('/api/fyers/logout', (req, res) => {
+    void handleFyersLogout(req, res);
+  });
+  app.get('/api/fyers/check-ip', (req, res) => {
+    void handleFyersCheckIp(req, res);
+  });
+  app.post('/api/fyers/order', (req, res) => {
+    void handleFyersOrder(req, res);
+  });
 
   const fetchNifty5mCandles = async (): Promise<CandlePoint[]> => {
     const headers = {
@@ -714,8 +746,13 @@ async function startServer() {
       'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
       Accept: 'application/json',
     };
-    const [idxRes, volRes] = await Promise.allSettled([
-      fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo', {
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const startMs = nowMs - 45 * 86400 * 1000;
+    const growwUrl = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?startTimeInMillis=${startMs}&endTimeInMillis=${nowMs}&intervalInMinutes=60`;
+
+    const [growwRes, volRes] = await Promise.allSettled([
+      fetch(growwUrl, {
         headers,
         signal: AbortSignal.timeout(7000),
       }),
@@ -724,10 +761,6 @@ async function startServer() {
         signal: AbortSignal.timeout(6000),
       }),
     ]);
-
-    if (idxRes.status !== 'fulfilled' || !idxRes.value.ok) {
-      return [];
-    }
 
     const volMap = new Map<number, number>();
     if (volRes.status === 'fulfilled' && volRes.value.ok) {
@@ -747,24 +780,17 @@ async function startServer() {
       }
     }
 
-    const json = (await idxRes.value.json()) as YahooChartJson;
-    const r0 = json.chart?.result?.[0];
-    const tsArr = r0?.timestamp ?? [];
-    const q = r0?.indicators?.quote?.[0];
-    if (!q || tsArr.length === 0) return [];
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    const out: CandlePoint[] = [];
-    for (let i = 0; i < tsArr.length; i++) {
-      const o = q.open?.[i];
-      const h = q.high?.[i];
-      const l = q.low?.[i];
-      const c = q.close?.[i];
-      const v = q.volume?.[i] ?? 0;
-      if (o == null || h == null || l == null || c == null) continue;
-      const ts = tsArr[i];
+    const pushHourlyRow = (
+      out: CandlePoint[],
+      ts: number,
+      o: number,
+      h: number,
+      l: number,
+      c: number,
+      v: number
+    ) => {
       const { dayKey, hhmm } = getIstDateAndTime(ts);
-      if (hhmm < '09:15' || hhmm > '15:30') continue;
+      if (hhmm < '09:15' || hhmm > '15:30') return;
       const bucket = Math.floor(ts / 3600) * 3600;
       const mappedVol = v > 0 ? Math.round(v) : volMap.get(bucket) ?? 180000;
 
@@ -777,9 +803,22 @@ async function startServer() {
           prev.close = Number(c.toFixed(2));
           if (mappedVol > 0) prev.volume = prev.volume + mappedVol;
           prev.isClosed = true;
-          continue;
         }
-        continue;
+        return;
+      }
+
+      // Skip off-grid live ticks (e.g. Yahoo 11:59 / 12:00) and fold into the latest same-day :15 candle
+      if (!hhmm.endsWith(':15')) {
+        if (out.length > 0) {
+          const prev = out[out.length - 1];
+          const prevMeta = typeof prev.ts === 'number' ? getIstDateAndTime(prev.ts) : null;
+          if (prevMeta && prevMeta.dayKey === dayKey && ts >= (prev.ts ?? 0) && ts - (prev.ts ?? 0) < 3600) {
+            prev.high = Number(Math.max(prev.high, h).toFixed(2));
+            prev.low = Number(Math.min(prev.low, l).toFixed(2));
+            prev.close = Number(c.toFixed(2));
+          }
+        }
+        return;
       }
 
       out.push({
@@ -792,6 +831,61 @@ async function startServer() {
         ts,
         isClosed: hhmm === '15:15' ? nowSec >= ts + 900 : nowSec >= ts + 3600,
       });
+    };
+
+    // Primary: Groww 60m (accurate NSE closing auction prints, clean :15 hourly bars)
+    if (growwRes.status === 'fulfilled' && growwRes.value.ok) {
+      try {
+        const gJson = (await growwRes.value.json()) as {
+          candles?: Array<Array<number | null>>;
+        };
+        const out: CandlePoint[] = [];
+        const sorted = [...(gJson.candles ?? [])].sort((a, b) => Number(a[0]) - Number(b[0]));
+        for (const row of sorted) {
+          if (!Array.isArray(row) || row.length < 5) continue;
+          const rawTs = Number(row[0]);
+          const ts = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+          const o = row[1];
+          const h = row[2];
+          const l = row[3];
+          const c = row[4];
+          const v = row[5] ?? 0;
+          if (o == null || h == null || l == null || c == null) continue;
+          pushHourlyRow(out, ts, o, h, l, c, typeof v === 'number' ? v : 0);
+        }
+        if (out.length >= 40) {
+          for (let k = 0; k < out.length - 1; k++) {
+            out[k].isClosed = true;
+          }
+          return out;
+        }
+      } catch {
+        // Fall through to Yahoo fallback
+      }
+    }
+
+    // Fallback: Yahoo 60m 1mo (filtered strictly to :15 hourly bars)
+    const idxRes = await fetch(
+      'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo',
+      { headers, signal: AbortSignal.timeout(7000) }
+    ).catch(() => null);
+    if (!idxRes || !idxRes.ok) return [];
+
+    const json = (await idxRes.json()) as YahooChartJson;
+    const r0 = json.chart?.result?.[0];
+    const tsArr = r0?.timestamp ?? [];
+    const q = r0?.indicators?.quote?.[0];
+    if (!q || tsArr.length === 0) return [];
+
+    const out: CandlePoint[] = [];
+    for (let i = 0; i < tsArr.length; i++) {
+      const o = q.open?.[i];
+      const h = q.high?.[i];
+      const l = q.low?.[i];
+      const c = q.close?.[i];
+      const v = q.volume?.[i] ?? 0;
+      if (o == null || h == null || l == null || c == null) continue;
+      pushHourlyRow(out, tsArr[i], o, h, l, c, typeof v === 'number' ? v : 0);
     }
     for (let k = 0; k < out.length - 1; k++) {
       out[k].isClosed = true;
@@ -1042,13 +1136,34 @@ async function startServer() {
         return json.candles ?? [];
       };
 
-      const [n1mRes, b1mRes, ndRes, bdRes, gNiftyRes, gBnfRes] = await Promise.allSettled([
+      const fetchGrowwDaily1d = async (indexSymbol: 'NIFTY' | 'BANKNIFTY') => {
+        const endMs = Date.now();
+        const startMs = endMs - 14 * 86400 * 1000;
+        const url = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/${indexSymbol}?startTimeInMillis=${startMs}&endTimeInMillis=${endMs}&intervalInMinutes=1440`;
+        const r = await fetch(url, { headers, signal: AbortSignal.timeout(6000) });
+        if (!r.ok) throw new Error(`Groww ${indexSymbol} 1d returned ${r.status}`);
+        const json = (await r.json()) as { candles?: Array<Array<number | null>> };
+        return json.candles ?? [];
+      };
+
+      const [
+        n1mRes,
+        b1mRes,
+        ndRes,
+        bdRes,
+        gNiftyRes,
+        gBnfRes,
+        gNifty1dRes,
+        gBnf1dRes,
+      ] = await Promise.allSettled([
         fetchYahooChart('^NSEI', '1m', '5d'),
         fetchYahooChart('^NSEBANK', '1m', '5d'),
         fetchYahooChart('^NSEI', '1d', '1mo'),
         fetchYahooChart('^NSEBANK', '1d', '1mo'),
         fetchGrowwDaily1m('NIFTY'),
         fetchGrowwDaily1m('BANKNIFTY'),
+        fetchGrowwDaily1d('NIFTY'),
+        fetchGrowwDaily1d('BANKNIFTY'),
       ]);
 
       const n1mJson = n1mRes.status === 'fulfilled' ? n1mRes.value : null;
@@ -1057,6 +1172,8 @@ async function startServer() {
       const bdJson = bdRes.status === 'fulfilled' ? bdRes.value : null;
       const gNiftyRows = gNiftyRes.status === 'fulfilled' ? gNiftyRes.value : [];
       const gBnfRows = gBnfRes.status === 'fulfilled' ? gBnfRes.value : [];
+      const gNifty1dRows = gNifty1dRes.status === 'fulfilled' ? gNifty1dRes.value : [];
+      const gBnf1dRows = gBnf1dRes.status === 'fulfilled' ? gBnf1dRes.value : [];
 
       if (!n1mJson && gNiftyRows.length === 0) {
         throw new Error('Unable to fetch NIFTY 50 & BANK NIFTY tick data');
@@ -1076,9 +1193,12 @@ async function startServer() {
         return dayKey === todayKey ? `Today · ${label}` : label;
       };
 
-      const extractDailyCloseMap = (json: YahooChartJson | null) => {
+      const extractDailyCloseMap = (
+        yahooJson: YahooChartJson | null,
+        groww1dRows: Array<Array<number | null>>
+      ) => {
         const map = new Map<string, number>();
-        const r0 = json?.chart?.result?.[0];
+        const r0 = yahooJson?.chart?.result?.[0];
         const tsArr = r0?.timestamp ?? [];
         const closes = r0?.indicators?.quote?.[0]?.close ?? [];
         for (let i = 0; i < tsArr.length; i++) {
@@ -1087,11 +1207,21 @@ async function startServer() {
             map.set(getIstDateAndTime(tsArr[i]).dayKey, Number(c.toFixed(2)));
           }
         }
+        // Overlay official NSE daily closes from Groww 1d so yesterday is never missing/stale
+        for (const row of groww1dRows) {
+          if (!Array.isArray(row) || row.length < 5) continue;
+          const rawTs = Number(row[0]);
+          const tsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+          const c = row[4];
+          if (Number.isFinite(tsSec) && typeof c === 'number' && Number.isFinite(c) && c > 0) {
+            map.set(getIstDateAndTime(tsSec).dayKey, Number(c.toFixed(2)));
+          }
+        }
         return map;
       };
 
-      const niftyDailyMap = extractDailyCloseMap(ndJson);
-      const bnfDailyMap = extractDailyCloseMap(bdJson);
+      const niftyDailyMap = extractDailyCloseMap(ndJson, gNifty1dRows);
+      const bnfDailyMap = extractDailyCloseMap(bdJson, gBnf1dRows);
 
       const extract1mByDay = (
         yahooJson: YahooChartJson | null,
@@ -1151,20 +1281,24 @@ async function startServer() {
         sortedKeys: string[],
         ticksMap: Map<string, Map<string, { ts: number; close: number }>>
       ): number => {
-        const idx = sortedKeys.indexOf(dayKey);
-        if (idx > 0) {
-          const prevKey = sortedKeys[idx - 1];
-          const val = dailyMap.get(prevKey);
-          if (val !== undefined) return val;
-        }
         const priorDaily = sortedKeys.filter((k) => k < dayKey);
-        if (priorDaily.length > 0) {
-          const val = dailyMap.get(priorDaily[priorDaily.length - 1]);
-          if (val !== undefined) return val;
-        }
+        const latestPriorDaily = priorDaily[priorDaily.length - 1] ?? '';
         const prior1mDays = Array.from(ticksMap.keys())
           .filter((k) => k < dayKey)
           .sort();
+        const latestPrior1m = prior1mDays[prior1mDays.length - 1] ?? '';
+
+        if (latestPrior1m && latestPrior1m > latestPriorDaily) {
+          const prevTicks = ticksMap.get(latestPrior1m);
+          if (prevTicks && prevTicks.size > 0) {
+            const times = Array.from(prevTicks.keys()).sort();
+            return prevTicks.get(times[times.length - 1])!.close;
+          }
+        }
+        if (latestPriorDaily) {
+          const val = dailyMap.get(latestPriorDaily);
+          if (val !== undefined) return val;
+        }
         if (prior1mDays.length > 0) {
           const prevTicks = ticksMap.get(prior1mDays[prior1mDays.length - 1]);
           if (prevTicks && prevTicks.size > 0) {
@@ -1579,6 +1713,7 @@ async function startServer() {
           }
           continue;
         }
+        if (!hhmm.endsWith(':15')) continue;
         hourlyCandles.push({
           time: label,
           open: Number(hb.open.toFixed(2)),

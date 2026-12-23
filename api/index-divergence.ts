@@ -94,13 +94,34 @@ export default async function handler(
       return json.candles ?? [];
     };
 
-    const [n1mRes, b1mRes, ndRes, bdRes, gNiftyRes, gBnfRes] = await Promise.allSettled([
+    const fetchGrowwDaily1d = async (indexSymbol: 'NIFTY' | 'BANKNIFTY') => {
+      const endMs = Date.now();
+      const startMs = endMs - 14 * 86400 * 1000;
+      const url = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/${indexSymbol}?startTimeInMillis=${startMs}&endTimeInMillis=${endMs}&intervalInMinutes=1440`;
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(6000) });
+      if (!r.ok) throw new Error(`Groww ${indexSymbol} 1d returned ${r.status}`);
+      const json = (await r.json()) as { candles?: Array<Array<number | null>> };
+      return json.candles ?? [];
+    };
+
+    const [
+      n1mRes,
+      b1mRes,
+      ndRes,
+      bdRes,
+      gNiftyRes,
+      gBnfRes,
+      gNifty1dRes,
+      gBnf1dRes,
+    ] = await Promise.allSettled([
       fetchYahooChart('^NSEI', '1m', '5d'),
       fetchYahooChart('^NSEBANK', '1m', '5d'),
       fetchYahooChart('^NSEI', '1d', '1mo'),
       fetchYahooChart('^NSEBANK', '1d', '1mo'),
       fetchGrowwDaily1m('NIFTY'),
       fetchGrowwDaily1m('BANKNIFTY'),
+      fetchGrowwDaily1d('NIFTY'),
+      fetchGrowwDaily1d('BANKNIFTY'),
     ]);
 
     const n1mJson = n1mRes.status === 'fulfilled' ? n1mRes.value : null;
@@ -109,6 +130,8 @@ export default async function handler(
     const bdJson = bdRes.status === 'fulfilled' ? bdRes.value : null;
     const gNiftyRows = gNiftyRes.status === 'fulfilled' ? gNiftyRes.value : [];
     const gBnfRows = gBnfRes.status === 'fulfilled' ? gBnfRes.value : [];
+    const gNifty1dRows = gNifty1dRes.status === 'fulfilled' ? gNifty1dRes.value : [];
+    const gBnf1dRows = gBnf1dRes.status === 'fulfilled' ? gBnf1dRes.value : [];
 
     if (!n1mJson && gNiftyRows.length === 0) {
       throw new Error('Unable to fetch NIFTY 50 & BANK NIFTY tick data');
@@ -127,9 +150,13 @@ export default async function handler(
       return dayKey === todayKey ? `Today · ${label}` : label;
     };
 
-    const extractDailyCloseMap = (json: YahooChartJson | null) => {
+    const extractDailyCloseMap = (
+      yahooJson: YahooChartJson | null,
+      groww1dRows: Array<Array<number | null>>
+    ) => {
       const map = new Map<string, number>();
-      const r0 = json?.chart?.result?.[0];
+      // Seed with Yahoo 1d first (can contain null for recent trading day)
+      const r0 = yahooJson?.chart?.result?.[0];
       const tsArr = r0?.timestamp ?? [];
       const closes = r0?.indicators?.quote?.[0]?.close ?? [];
       for (let i = 0; i < tsArr.length; i++) {
@@ -138,11 +165,21 @@ export default async function handler(
           map.set(getIstDateAndTime(tsArr[i]).dayKey, Number(c.toFixed(2)));
         }
       }
+      // Overlay official NSE daily closes from Groww 1d so yesterday is never missing/stale
+      for (const row of groww1dRows) {
+        if (!Array.isArray(row) || row.length < 5) continue;
+        const rawTs = Number(row[0]);
+        const tsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+        const c = row[4];
+        if (Number.isFinite(tsSec) && typeof c === 'number' && Number.isFinite(c) && c > 0) {
+          map.set(getIstDateAndTime(tsSec).dayKey, Number(c.toFixed(2)));
+        }
+      }
       return map;
     };
 
-    const niftyDailyMap = extractDailyCloseMap(ndJson);
-    const bnfDailyMap = extractDailyCloseMap(bdJson);
+    const niftyDailyMap = extractDailyCloseMap(ndJson, gNifty1dRows);
+    const bnfDailyMap = extractDailyCloseMap(bdJson, gBnf1dRows);
 
     const extract1mByDay = (
       yahooJson: YahooChartJson | null,
@@ -202,20 +239,26 @@ export default async function handler(
       sortedKeys: string[],
       ticksMap: Map<string, Map<string, { ts: number; close: number }>>
     ): number => {
-      const idx = sortedKeys.indexOf(dayKey);
-      if (idx > 0) {
-        const prevKey = sortedKeys[idx - 1];
-        const val = dailyMap.get(prevKey);
-        if (val !== undefined) return val;
-      }
       const priorDaily = sortedKeys.filter((k) => k < dayKey);
-      if (priorDaily.length > 0) {
-        const val = dailyMap.get(priorDaily[priorDaily.length - 1]);
-        if (val !== undefined) return val;
-      }
+      const latestPriorDaily = priorDaily[priorDaily.length - 1] ?? '';
       const prior1mDays = Array.from(ticksMap.keys())
         .filter((k) => k < dayKey)
         .sort();
+      const latestPrior1m = prior1mDays[prior1mDays.length - 1] ?? '';
+
+      // If daily closes are missing yesterday (e.g. Yahoo null bar when Groww 1d failed),
+      // prefer the more recent trading day's final 1m close over a stale 2-day-old daily close.
+      if (latestPrior1m && latestPrior1m > latestPriorDaily) {
+        const prevTicks = ticksMap.get(latestPrior1m);
+        if (prevTicks && prevTicks.size > 0) {
+          const times = Array.from(prevTicks.keys()).sort();
+          return prevTicks.get(times[times.length - 1])!.close;
+        }
+      }
+      if (latestPriorDaily) {
+        const val = dailyMap.get(latestPriorDaily);
+        if (val !== undefined) return val;
+      }
       if (prior1mDays.length > 0) {
         const prevTicks = ticksMap.get(prior1mDays[prior1mDays.length - 1]);
         if (prevTicks && prevTicks.size > 0) {
@@ -380,9 +423,11 @@ export default async function handler(
     const payload = {
       ok: true,
       source:
-        gNiftyRows.length > 0 || gBnfRows.length > 0
-          ? 'yahoo_1m_5d + groww_live_1m'
-          : 'yahoo_1m_5d',
+        gNifty1dRows.length > 0 && gBnf1dRows.length > 0
+          ? 'groww_1d_nse + groww_live_1m'
+          : gNiftyRows.length > 0 || gBnfRows.length > 0
+            ? 'yahoo_1m_5d + groww_live_1m'
+            : 'yahoo_1m_5d',
       lastUpdatedIst,
       latestTick,
       days: newestFirst,

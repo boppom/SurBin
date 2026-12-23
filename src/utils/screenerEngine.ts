@@ -1123,6 +1123,11 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       : pendingRsiBear
         ? pendingRsiBear.high
         : null;
+    let rsiSetupTime: string | null = pendingRsiBull
+      ? pendingRsiBull.time
+      : pendingRsiBear
+        ? pendingRsiBear.time
+        : null;
     let rsiReason =
       bar.rsi4 >= bar.rsiWma21
         ? `RSI(${cfg.rsiPeriod}) ${bar.rsi4.toFixed(1)} > WMA(${cfg.rsiWmaPeriod}) ${bar.rsiWma21.toFixed(1)} · Bullish Momentum`
@@ -1133,14 +1138,16 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       rsiSetupHigh = pendingRsiBull.high;
       rsiSetupLow = pendingRsiBull.low;
       rsiSlLevel = pendingRsiBull.low;
-      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} · BUY ATM CE (SL ${pendingRsiBull.low.toFixed(1)})`;
+      rsiSetupTime = pendingRsiBull.time;
+      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} (armed ${pendingRsiBull.time}) · BUY ATM CE (SL ${pendingRsiBull.low.toFixed(1)})`;
       pendingRsiBull = null;
     } else if (pendingRsiBear !== null && bar.low < pendingRsiBear.low) {
       rsiBearTrigger = true;
       rsiSetupHigh = pendingRsiBear.high;
       rsiSetupLow = pendingRsiBear.low;
       rsiSlLevel = pendingRsiBear.high;
-      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} · BUY ATM PE (SL ${pendingRsiBear.high.toFixed(1)})`;
+      rsiSetupTime = pendingRsiBear.time;
+      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} (armed ${pendingRsiBear.time}) · BUY ATM PE (SL ${pendingRsiBear.high.toFixed(1)})`;
       pendingRsiBear = null;
     }
 
@@ -1151,6 +1158,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
         rsiSetupHigh = bar.high;
         rsiSetupLow = bar.low;
         rsiSlLevel = bar.low;
+        rsiSetupTime = bar.time;
         rsiReason = `RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · ARMED CE High > ${bar.high.toFixed(1)} (SL ${bar.low.toFixed(1)})`;
       }
     } else if (bar.rsiCrossDown) {
@@ -1160,6 +1168,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
         rsiSetupHigh = bar.high;
         rsiSetupLow = bar.low;
         rsiSlLevel = bar.high;
+        rsiSetupTime = bar.time;
         rsiReason = `RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · ARMED PE Low < ${bar.low.toFixed(1)} (SL ${bar.high.toFixed(1)})`;
       }
     }
@@ -1176,6 +1185,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       rsiSetupHigh,
       rsiSetupLow,
       rsiSlLevel,
+      rsiSetupTime,
       rsiReason,
       bullTrigger,
       bearTrigger,
@@ -1400,7 +1410,7 @@ export function scanRsiWmaScanner(
         status: 'TRIGGERED',
         direction: 'CE',
         bar: b,
-        setupTime: carriedSetupTime,
+        setupTime: b.rsiSetupTime ?? carriedSetupTime,
         entrySpot,
         slSpot: b.rsiSlLevel,
         triggerLevel: b.rsiSetupHigh,
@@ -1411,7 +1421,7 @@ export function scanRsiWmaScanner(
         status: 'TRIGGERED',
         direction: 'PE',
         bar: b,
-        setupTime: carriedSetupTime,
+        setupTime: b.rsiSetupTime ?? carriedSetupTime,
         entrySpot,
         slSpot: b.rsiSlLevel,
         triggerLevel: b.rsiSetupLow,
@@ -2787,7 +2797,12 @@ export function buildTodayTradesForScanner(params: {
       }
 
       tradeNo += 1;
-      const armedTimeForDir = direction === 'CE' ? lastArmedCeTime : lastArmedPeTime;
+      const armedTimeForDir =
+        scannerName === 'RSI(4)/WMA(21)' && b.rsiSetupTime
+          ? b.rsiSetupTime
+          : direction === 'CE'
+            ? lastArmedCeTime
+            : lastArmedPeTime;
       openTrades.push({
         tradeNo,
         armedTime: armedTimeForDir || b.time,

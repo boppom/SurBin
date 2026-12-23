@@ -245,6 +245,7 @@ async function fetchSixMonthNifty15m(): Promise<{
       }
       continue;
     }
+    if (!hhmm.endsWith(':15')) continue;
     hourlyCandles.push({
       time: label,
       open: Number(hb.open.toFixed(2)),

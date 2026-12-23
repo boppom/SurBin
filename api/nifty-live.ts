@@ -665,8 +665,13 @@ export default async function handler(
           }>;
         };
       };
-      const [idxRes, volRes] = await Promise.allSettled([
-        fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo', {
+      const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+      const startMs = nowMs - 45 * 86400 * 1000;
+      const growwUrl = `https://groww.in/v1/api/charting_service/v2/chart/exchange/NSE/segment/CASH/NIFTY?startTimeInMillis=${startMs}&endTimeInMillis=${nowMs}&intervalInMinutes=60`;
+
+      const [growwRes, volRes] = await Promise.allSettled([
+        fetch(growwUrl, {
           headers,
           signal: AbortSignal.timeout(7000),
         }),
@@ -675,7 +680,7 @@ export default async function handler(
           signal: AbortSignal.timeout(6000),
         }),
       ]);
-      if (idxRes.status !== 'fulfilled' || !idxRes.value.ok) return [];
+
       const volMap = new Map<number, number>();
       if (volRes.status === 'fulfilled' && volRes.value.ok) {
         try {
@@ -693,23 +698,18 @@ export default async function handler(
           // Optional volume proxy
         }
       }
-      const json = (await idxRes.value.json()) as Yahoo60Json;
-      const r0 = json.chart?.result?.[0];
-      const tsArr = r0?.timestamp ?? [];
-      const q = r0?.indicators?.quote?.[0];
-      if (!q || tsArr.length === 0) return [];
-      const nowSec = Math.floor(Date.now() / 1000);
-      const out: CandlePoint[] = [];
-      for (let i = 0; i < tsArr.length; i++) {
-        const o = q.open?.[i];
-        const h = q.high?.[i];
-        const l = q.low?.[i];
-        const c = q.close?.[i];
-        const v = q.volume?.[i] ?? 0;
-        if (o == null || h == null || l == null || c == null) continue;
-        const ts = tsArr[i];
+
+      const pushHourlyRow = (
+        out: CandlePoint[],
+        ts: number,
+        o: number,
+        h: number,
+        l: number,
+        c: number,
+        v: number
+      ) => {
         const { dayKey, hhmm } = getIstParts(ts);
-        if (hhmm < '09:15' || hhmm > '15:30') continue;
+        if (hhmm < '09:15' || hhmm > '15:30') return;
         const bucket = Math.floor(ts / 3600) * 3600;
         const mappedVol = v > 0 ? Math.round(v) : volMap.get(bucket) ?? 180000;
         if (hhmm === '15:30' && out.length > 0) {
@@ -721,9 +721,21 @@ export default async function handler(
             prev.close = Number(c.toFixed(2));
             if (mappedVol > 0) prev.volume = prev.volume + mappedVol;
             prev.isClosed = true;
-            continue;
           }
-          continue;
+          return;
+        }
+        // Skip off-grid live ticks (e.g. Yahoo 11:59 / 12:00) and fold into the latest same-day :15 candle
+        if (!hhmm.endsWith(':15')) {
+          if (out.length > 0) {
+            const prev = out[out.length - 1];
+            const prevMeta = typeof prev.ts === 'number' ? getIstParts(prev.ts) : null;
+            if (prevMeta && prevMeta.dayKey === dayKey && ts >= (prev.ts ?? 0) && ts - (prev.ts ?? 0) < 3600) {
+              prev.high = Number(Math.max(prev.high, h).toFixed(2));
+              prev.low = Number(Math.min(prev.low, l).toFixed(2));
+              prev.close = Number(c.toFixed(2));
+            }
+          }
+          return;
         }
         out.push({
           time: formatIstLabel(ts),
@@ -735,6 +747,57 @@ export default async function handler(
           ts,
           isClosed: hhmm === '15:15' ? nowSec >= ts + 900 : nowSec >= ts + 3600,
         });
+      };
+
+      // Primary: Groww 60m (accurate NSE closing auction prints, clean :15 hourly bars)
+      if (growwRes.status === 'fulfilled' && growwRes.value.ok) {
+        try {
+          const gJson = (await growwRes.value.json()) as {
+            candles?: Array<Array<number | null>>;
+          };
+          const out: CandlePoint[] = [];
+          const sorted = [...(gJson.candles ?? [])].sort((a, b) => Number(a[0]) - Number(b[0]));
+          for (const row of sorted) {
+            if (!Array.isArray(row) || row.length < 5) continue;
+            const rawTs = Number(row[0]);
+            const ts = rawTs > 1e12 ? Math.floor(rawTs / 1000) : Math.floor(rawTs);
+            const o = row[1];
+            const h = row[2];
+            const l = row[3];
+            const c = row[4];
+            const v = row[5] ?? 0;
+            if (o == null || h == null || l == null || c == null) continue;
+            pushHourlyRow(out, ts, o, h, l, c, typeof v === 'number' ? v : 0);
+          }
+          if (out.length >= 40) {
+            for (let k = 0; k < out.length - 1; k++) out[k].isClosed = true;
+            return out;
+          }
+        } catch {
+          // Fall through to Yahoo fallback
+        }
+      }
+
+      // Fallback: Yahoo 60m 1mo (filtered strictly to :15 hourly bars)
+      const idxRes = await fetch(
+        'https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=60m&range=1mo',
+        { headers, signal: AbortSignal.timeout(7000) }
+      ).catch(() => null);
+      if (!idxRes || !idxRes.ok) return [];
+      const json = (await idxRes.json()) as Yahoo60Json;
+      const r0 = json.chart?.result?.[0];
+      const tsArr = r0?.timestamp ?? [];
+      const q = r0?.indicators?.quote?.[0];
+      if (!q || tsArr.length === 0) return [];
+      const out: CandlePoint[] = [];
+      for (let i = 0; i < tsArr.length; i++) {
+        const o = q.open?.[i];
+        const h = q.high?.[i];
+        const l = q.low?.[i];
+        const c = q.close?.[i];
+        const v = q.volume?.[i] ?? 0;
+        if (o == null || h == null || l == null || c == null) continue;
+        pushHourlyRow(out, tsArr[i], o, h, l, c, typeof v === 'number' ? v : 0);
       }
       for (let k = 0; k < out.length - 1; k++) out[k].isClosed = true;
       return out;
