@@ -34,11 +34,12 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
 }) => {
   const visibleBars = useMemo(() => bars.slice(-45), [bars]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [vwapVisible, setVwapVisible] = useState<boolean>(true);
 
   const width = 920;
   const height = 520;
   const padLeft = 16;
-  const padRight = 88;
+  const padRight = 96;
   const padTop = 24;
   const priceBot = 285;
   const volTop = 296;
@@ -61,6 +62,10 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
     for (const b of visibleBars) {
       min = Math.min(min, b.low);
       max = Math.max(max, b.high);
+      if (vwapVisible && typeof b.vwap === 'number' && Number.isFinite(b.vwap)) {
+        min = Math.min(min, b.vwap);
+        max = Math.max(max, b.vwap);
+      }
       mVol = Math.max(mVol, b.volume);
     }
     if (tradeLevels) {
@@ -90,7 +95,7 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
         Math.min(12.5, (plotW / Math.max(1, visibleBars.length)) * 0.64)
       ),
     };
-  }, [visibleBars, tradeLevels]);
+  }, [visibleBars, tradeLevels, vwapVisible]);
 
   const makeRsiPath = (getter: (b: ComputedBar) => number) =>
     visibleBars
@@ -99,6 +104,33 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
           `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${rsiScale(getter(b)).toFixed(1)}`
       )
       .join(' ');
+
+  const getBarDayKey = (time: string) => {
+    const parts = time.trim().split(/\s+/);
+    return parts.length >= 2 ? parts.slice(0, -1).join(' ') : '';
+  };
+
+  const { vwapPath, vwapSessionStarts } = useMemo(() => {
+    const segments: string[] = [];
+    const starts: Array<{ i: number; val: number }> = [];
+    let prevDay = '';
+    for (let i = 0; i < visibleBars.length; i++) {
+      const b = visibleBars[i];
+      const val = b.vwap;
+      if (typeof val !== 'number' || !Number.isFinite(val)) continue;
+      const dayKey = getBarDayKey(b.time);
+      const isNewSession =
+        i === 0 ||
+        Boolean(b.isDayFirstCandle) ||
+        (dayKey !== '' && prevDay !== '' && dayKey !== prevDay);
+      prevDay = dayKey;
+      segments.push(`${isNewSession ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(val).toFixed(1)}`);
+      if (isNewSession) {
+        starts.push({ i, val });
+      }
+    }
+    return { vwapPath: segments.join(' '), vwapSessionStarts: starts };
+  }, [visibleBars, xScale, yScale]);
 
   const priceTicks = useMemo(() => {
     const count = 5;
@@ -132,6 +164,29 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+          {typeof activeBar?.vwap === 'number' && Number.isFinite(activeBar.vwap) && (() => {
+            const diff = activeBar.close - activeBar.vwap;
+            return (
+              <span className="inline-flex items-center gap-1.5 text-fuchsia-700 font-bold">
+                <span className="inline-block w-3 h-1 rounded-full bg-fuchsia-600" />
+                <span>VWAP {activeBar.vwap.toFixed(1)}</span>
+                <span className={diff >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                  ({diff >= 0 ? '+' : ''}{diff.toFixed(1)})
+                </span>
+              </span>
+            );
+          })()}
+          <button
+            type="button"
+            onClick={() => setVwapVisible((v) => !v)}
+            className={`px-2 py-0.5 text-[10.5px] font-mono font-bold rounded border transition-colors cursor-pointer whitespace-nowrap ${
+              vwapVisible
+                ? 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300'
+                : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            VWAP {vwapVisible ? 'ON' : 'OFF'}
+          </button>
           <span className="text-violet-700 font-bold">
             RSI({rsiPeriod}) {activeBar?.rsi4.toFixed(2)}
           </span>
@@ -449,6 +504,62 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
             );
           })}
 
+          {/* Session VWAP Curve on Spot Price Pane with crisp white casing */}
+          {vwapVisible && vwapPath && (
+            <g className="pointer-events-none">
+              {latestBar && typeof latestBar.vwap === 'number' && Number.isFinite(latestBar.vwap) && (
+                <line
+                  x1={xScale(visibleBars.length - 1)}
+                  y1={yScale(latestBar.vwap)}
+                  x2={width - padRight}
+                  y2={yScale(latestBar.vwap)}
+                  stroke="#C026D3"
+                  strokeWidth={1.2}
+                  strokeDasharray="3 3"
+                  strokeOpacity={0.65}
+                />
+              )}
+              <path
+                d={vwapPath}
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={5.2}
+                strokeOpacity={0.94}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d={vwapPath}
+                fill="none"
+                stroke="#C026D3"
+                strokeWidth={2.7}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {vwapSessionStarts.map(({ i, val }) => (
+                <circle
+                  key={`vwap-start-${i}`}
+                  cx={xScale(i)}
+                  cy={yScale(val)}
+                  r={3.5}
+                  fill="#C026D3"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.4}
+                />
+              ))}
+              {activeBar && typeof activeBar.vwap === 'number' && Number.isFinite(activeBar.vwap) && (
+                <circle
+                  cx={xScale(hoverIdx !== null && visibleBars[hoverIdx] ? hoverIdx : visibleBars.length - 1)}
+                  cy={yScale(activeBar.vwap)}
+                  r={4.2}
+                  fill="#C026D3"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.6}
+                />
+              )}
+            </g>
+          )}
+
           {/* RSI(4) Purple & WMA(21) Smooth Green Curves */}
           <path
             d={makeRsiPath((b) => b.rsi4)}
@@ -476,27 +587,69 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
           )}
 
           {/* Right Axis Live Price, RSI(4), and WMA(21) Value Badges */}
-          {latestBar && (
-            <g>
-              <rect
-                x={width - padRight + 4}
-                y={yScale(latestBar.close) - 10}
-                width={78}
-                height={20}
-                rx={4}
-                fill="#0F172A"
-              />
-              <text
-                x={width - padRight + 43}
-                y={yScale(latestBar.close) + 3.5}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="10.5"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {latestBar.close.toFixed(1)}
-              </text>
+          {latestBar && (() => {
+            const closeY = yScale(latestBar.close);
+            const hasVwap =
+              vwapVisible && typeof latestBar.vwap === 'number' && Number.isFinite(latestBar.vwap);
+            const rawVwapY = hasVwap ? yScale(latestBar.vwap!) : closeY;
+            const vwapY =
+              Math.abs(rawVwapY - closeY) < 21
+                ? rawVwapY >= closeY
+                  ? closeY + 22
+                  : closeY - 22
+                : rawVwapY;
+            return (
+              <g>
+                {hasVwap && (
+                  <>
+                    <line
+                      x1={width - padRight}
+                      y1={rawVwapY}
+                      x2={width - padRight + 4}
+                      y2={vwapY}
+                      stroke="#C026D3"
+                      strokeWidth={1.2}
+                    />
+                    <rect
+                      x={width - padRight + 4}
+                      y={vwapY - 9}
+                      width={86}
+                      height={18}
+                      rx={4}
+                      fill="#C026D3"
+                    />
+                    <text
+                      x={width - padRight + 47}
+                      y={vwapY + 3.5}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="9.8"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      VWAP {latestBar.vwap!.toFixed(1)}
+                    </text>
+                  </>
+                )}
+                <rect
+                  x={width - padRight + 4}
+                  y={closeY - 10}
+                  width={86}
+                  height={20}
+                  rx={4}
+                  fill="#0F172A"
+                />
+                <text
+                  x={width - padRight + 47}
+                  y={closeY + 3.5}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="10.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {latestBar.close.toFixed(1)}
+                </text>
 
               <rect
                 x={width - padRight + 4}
@@ -537,8 +690,9 @@ export const RsiWmaChart: React.FC<RsiWmaChartProps> = ({
               >
                 {latestBar.rsiWma21.toFixed(2)}
               </text>
-            </g>
-          )}
+              </g>
+            );
+          })()}
         </svg>
       </div>
     </div>

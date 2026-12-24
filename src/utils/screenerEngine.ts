@@ -434,6 +434,53 @@ export function evaluateOptionRiskTs(params: {
   };
 }
 
+function calcSessionVwap(
+  bars: Array<{
+    time: string;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    isDayFirstCandle?: boolean;
+  }>
+): number[] {
+  const out: number[] = [];
+  let prevDayKey = '';
+  let cumPV = 0;
+  let cumVol = 0;
+  let tpSum = 0;
+  let count = 0;
+
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const dayKey = splitBarTime(b.time).dayKey;
+    const isNewSession =
+      i === 0 ||
+      Boolean(b.isDayFirstCandle) ||
+      (dayKey !== '' && prevDayKey !== '' && dayKey !== prevDayKey);
+
+    if (isNewSession) {
+      cumPV = 0;
+      cumVol = 0;
+      tpSum = 0;
+      count = 0;
+    }
+    prevDayKey = dayKey;
+
+    const tp = (b.high + b.low + b.close) / 3;
+    const vol = Number.isFinite(b.volume) && b.volume > 0 ? b.volume : 0;
+    cumPV += tp * vol;
+    cumVol += vol;
+    tpSum += tp;
+    count += 1;
+
+    const vwap = cumVol > 0 ? cumPV / cumVol : tpSum / Math.max(1, count);
+    out.push(Number(vwap.toFixed(2)));
+  }
+
+  return out;
+}
+
 export function computeOptionBars(
   bars: ComputedBar[],
   strike: number,
@@ -489,7 +536,8 @@ export function computeOptionBars(
         high = Number(Math.max(high, close).toFixed(2));
         low = Number(Math.min(low, close).toFixed(2));
       }
-      return { b, open, high, low, close };
+      const vol = typeof rc.volume === 'number' && rc.volume > 0 ? rc.volume : Math.max(0, b.volume ?? 0);
+      return { b, open, high, low, close, volume: vol };
     }
 
     const rawOpen = estimateOptionPremium(b.open, strike, optionType, dteDays, impliedVolPct);
@@ -521,12 +569,23 @@ export function computeOptionBars(
       high: Number(Math.max(open, close, pHigh, pLow).toFixed(2)),
       low: Number(Math.min(open, close, pHigh, pLow).toFixed(2)),
       close,
+      volume: Math.max(0, b.volume ?? 0),
     };
   });
 
   const closes = rawOhlc.map((x) => x.close);
   const ema9 = calcEma(closes, 9);
   const ema14 = calcEma(closes, 14);
+  const optVwap = calcSessionVwap(
+    rawOhlc.map((x) => ({
+      time: x.b.time,
+      high: x.high,
+      low: x.low,
+      close: x.close,
+      volume: x.volume,
+      isDayFirstCandle: x.b.isDayFirstCandle,
+    }))
+  );
   const optRsiArr = calcRsi(closes, rsiPeriod);
   const optRsiWmaArr = calcWma(optRsiArr, rsiWmaPeriod);
 
@@ -538,6 +597,7 @@ export function computeOptionBars(
     close: item.close,
     ema9: Number(ema9[i].toFixed(2)),
     ema14: Number(ema14[i].toFixed(2)),
+    vwap: optVwap[i],
     rsi4: Number((optRsiArr[i] ?? 50).toFixed(2)),
     rsiWma21: Number((optRsiWmaArr[i] ?? 50).toFixed(2)),
   }));
@@ -586,6 +646,7 @@ export function computeOptionBars(
       close: ob.close,
       ema9: ob.ema9,
       ema14: ob.ema14,
+      vwap: ob.vwap,
       rsi4: ob.rsi4,
       rsiWma21: ob.rsiWma21,
       optRsiCrossUp,
@@ -824,6 +885,16 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
   const kcAtrArr = calcAtr(candles, cfg.kcPeriod);
   const rsi4Arr = calcRsi(closes, cfg.rsiPeriod);
   const rsiWmaArr = calcWma(rsi4Arr, cfg.rsiWmaPeriod);
+  const spotVwapArr = calcSessionVwap(
+    candles.map((c) => ({
+      time: c.time,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+      isDayFirstCandle: c.time.endsWith('09:15'),
+    }))
+  );
 
   let renkoAnchor = closes[0] ?? 25900;
   let renkoDir: 1 | -1 = 1;
@@ -980,6 +1051,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       kcBearSetup,
       rsi4: rsi4Val,
       rsiWma21: rsiWmaVal,
+      vwap: spotVwapArr[i],
       rsiCrossUp,
       rsiCrossDown,
       emaBull,

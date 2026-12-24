@@ -53,6 +53,9 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
 }) => {
   const defaultRsi = showRsiOscillator ?? strategyMode === 'rsi_wma';
   const [rsiVisible, setRsiVisible] = useState<boolean>(defaultRsi);
+  const isVwapAllowed = strategyMode === 'rsi_wma';
+  const [vwapVisible, setVwapVisible] = useState<boolean>(true);
+  const showVwap = isVwapAllowed && vwapVisible;
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   useEffect(() => {
@@ -105,6 +108,10 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
     for (const b of visibleBars) {
       min = Math.min(min, b.low, b.ema9);
       max = Math.max(max, b.high, b.ema9);
+      if (showVwap && typeof b.vwap === 'number' && Number.isFinite(b.vwap)) {
+        min = Math.min(min, b.vwap);
+        max = Math.max(max, b.vwap);
+      }
     }
     const span = Math.max(20, max - min);
     const lo = Math.max(1, min - span * 0.08);
@@ -137,6 +144,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
     priceBot,
     height,
     padBottom,
+    showVwap,
   ]);
 
   const emaPath = useMemo(
@@ -146,6 +154,20 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
           (b, i) =>
             `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(b.ema9).toFixed(1)}`
         )
+        .join(' '),
+    [visibleBars, xScale, yScale]
+  );
+
+  const vwapPath = useMemo(
+    () =>
+      visibleBars
+        .map((b, i) => {
+          const val = b.vwap;
+          if (typeof val !== 'number' || !Number.isFinite(val)) return '';
+          const cmd = i === 0 || b.isDayFirstCandle ? 'M' : 'L';
+          return `${cmd} ${xScale(i).toFixed(1)} ${yScale(val).toFixed(1)}`;
+        })
+        .filter(Boolean)
         .join(' '),
     [visibleBars, xScale, yScale]
   );
@@ -217,6 +239,11 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
               <span>L ₹{activeBar?.low.toFixed(1)}</span>
               <span className="font-semibold text-slate-900">C ₹{activeBar?.close.toFixed(1)}</span>
               <span className="text-slate-700">EMA9 ₹{activeBar?.ema9.toFixed(1)}</span>
+              {showVwap && typeof activeBar?.vwap === 'number' && Number.isFinite(activeBar.vwap) && (
+                <span className="text-fuchsia-700 font-bold">
+                  VWAP ₹{activeBar.vwap.toFixed(1)}
+                </span>
+              )}
               {rsiVisible && activeBar && (
                 <>
                   <span className="text-violet-700 font-bold">
@@ -230,7 +257,20 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {isVwapAllowed && (
+            <button
+              type="button"
+              onClick={() => setVwapVisible((v) => !v)}
+              className={`px-2.5 py-1 text-[11px] font-mono font-bold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                vwapVisible
+                  ? 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300'
+                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              VWAP {vwapVisible ? 'ON' : 'OFF'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setRsiVisible((v) => !v)}
@@ -545,6 +585,17 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
           {/* Option EMA 9 */}
           <path d={emaPath} fill="none" stroke="#0F172A" strokeWidth={1.6} />
 
+          {/* Option Session VWAP (RSI/WMA only) */}
+          {showVwap && vwapPath && (
+            <path
+              d={vwapPath}
+              fill="none"
+              stroke="#C026D3"
+              strokeWidth={1.9}
+              strokeDasharray="5 2"
+            />
+          )}
+
           {/* RSI(4) / WMA(21) Oscillator Sub-Pane */}
           {rsiVisible && (
             <g>
@@ -773,27 +824,63 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
           )}
 
           {/* Right Axis Badges */}
-          {latestBar && (
-            <g>
-              <rect
-                x={width - padRight + 4}
-                y={yScale(latestBar.close) - 11}
-                width={78}
-                height={22}
-                rx={4}
-                fill="#1D4ED8"
-              />
-              <text
-                x={width - padRight + 43}
-                y={yScale(latestBar.close) + 4}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="11"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                ₹{latestBar.close.toFixed(1)}
-              </text>
+          {latestBar && (() => {
+            const closeY = yScale(latestBar.close);
+            const hasVwap =
+              showVwap &&
+              typeof latestBar.vwap === 'number' &&
+              Number.isFinite(latestBar.vwap);
+            const rawVwapY = hasVwap ? yScale(latestBar.vwap!) : closeY;
+            const vwapY =
+              Math.abs(rawVwapY - closeY) < 22
+                ? rawVwapY >= closeY
+                  ? closeY + 23
+                  : closeY - 23
+                : rawVwapY;
+            return (
+              <g>
+                {hasVwap && (
+                  <>
+                    <rect
+                      x={width - padRight + 4}
+                      y={vwapY - 9.5}
+                      width={78}
+                      height={19}
+                      rx={4}
+                      fill="#C026D3"
+                    />
+                    <text
+                      x={width - padRight + 43}
+                      y={vwapY + 3.5}
+                      textAnchor="middle"
+                      fill="#FFFFFF"
+                      fontSize="10"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      V ₹{latestBar.vwap!.toFixed(1)}
+                    </text>
+                  </>
+                )}
+                <rect
+                  x={width - padRight + 4}
+                  y={closeY - 11}
+                  width={78}
+                  height={22}
+                  rx={4}
+                  fill="#1D4ED8"
+                />
+                <text
+                  x={width - padRight + 43}
+                  y={closeY + 4}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="11"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  ₹{latestBar.close.toFixed(1)}
+                </text>
 
               {rsiVisible && (
                 <>
@@ -838,8 +925,9 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
                   </text>
                 </>
               )}
-            </g>
-          )}
+              </g>
+            );
+          })()}
         </svg>
       </div>
     </div>

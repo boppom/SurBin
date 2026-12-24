@@ -106,6 +106,7 @@ export interface ComputedBar extends Candle {
   rsiSlLevel: number | null;
   rsiSetupTime?: string | null;
   rsiReason: string;
+  vwap?: number;
   emaBull: boolean;
   emaBear: boolean;
   emaCrossUp: boolean;
@@ -196,6 +197,7 @@ export interface OptionBar {
   close: number;
   ema9: number;
   ema14: number;
+  vwap?: number;
   rsi4: number;
   rsiWma21: number;
   optRsiCrossUp: boolean;

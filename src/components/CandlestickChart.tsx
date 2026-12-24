@@ -444,7 +444,7 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
           })}
 
           {hoverIdx !== null && visibleBars[hoverIdx] && (
-            <g>
+            <g className="pointer-events-none">
               <line
                 x1={xScale(hoverIdx)}
                 y1={padTop}
@@ -466,29 +466,33 @@ export const CandlestickChart: React.FC<CandlestickChartProps> = ({
             </g>
           )}
 
-          {visibleBars.length > 0 && (
-            <g>
-              <rect
-                x={width - padRight + 4}
-                y={yScale(visibleBars[visibleBars.length - 1].close) - 11}
-                width={78}
-                height={22}
-                rx={4}
-                fill="#0F172A"
-              />
-              <text
-                x={width - padRight + 43}
-                y={yScale(visibleBars[visibleBars.length - 1].close) + 4}
-                textAnchor="middle"
-                fill="#FFFFFF"
-                fontSize="11"
-                fontWeight="700"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {visibleBars[visibleBars.length - 1].close.toFixed(1)}
-              </text>
-            </g>
-          )}
+          {visibleBars.length > 0 && (() => {
+            const last = visibleBars[visibleBars.length - 1];
+            const closeY = yScale(last.close);
+            return (
+              <g>
+                <rect
+                  x={width - padRight + 4}
+                  y={closeY - 11}
+                  width={78}
+                  height={22}
+                  rx={4}
+                  fill="#0F172A"
+                />
+                <text
+                  x={width - padRight + 43}
+                  y={closeY + 4}
+                  textAnchor="middle"
+                  fill="#FFFFFF"
+                  fontSize="11"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {last.close.toFixed(1)}
+                </text>
+              </g>
+            );
+          })()}
         </svg>
       </div>
     </div>
