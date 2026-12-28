@@ -18,6 +18,7 @@ export interface FyersSessionStatus {
   proxyHost: string | null;
   appIdMasked: string;
   redirectUriConfigured: boolean;
+  redirectUri?: string | null;
   expiresAtIst: string | null;
   missingEnv: string[];
   notice?: { type: 'success' | 'error'; text: string } | null;
@@ -37,6 +38,7 @@ interface FyersConnectionCardProps {
   onRefreshStatus: () => void;
   onLogout: () => Promise<void>;
   orderDraft?: FyersOrderDraft;
+  orderBlockedReason?: string;
   compact?: boolean;
 }
 
@@ -53,6 +55,7 @@ export const FyersConnectionCard: React.FC<FyersConnectionCardProps> = ({
   onRefreshStatus,
   onLogout,
   orderDraft,
+  orderBlockedReason,
   compact = false,
 }) => {
   const [testingIp, setTestingIp] = useState(false);
@@ -159,7 +162,7 @@ export const FyersConnectionCard: React.FC<FyersConnectionCardProps> = ({
   };
 
   const handleConfirmPlaceOrder = async () => {
-    if (!orderDraft) return;
+    if (!orderDraft || orderBlockedReason) return;
     setPlacingOrder(true);
     setOrderResult(null);
     try {
@@ -288,20 +291,23 @@ export const FyersConnectionCard: React.FC<FyersConnectionCardProps> = ({
             <button
               type="button"
               onClick={() => {
+                if (orderBlockedReason) return;
                 setOrderResult(null);
                 setLimitPriceInput(orderDraft.estPrice.toFixed(2));
                 setShowOrderConfirm((prev) => !prev);
               }}
-              disabled={!status.connected}
+              disabled={!status.connected || Boolean(orderBlockedReason)}
               title={
-                status.connected
-                  ? 'Place a manual Fyers v3 order via TrueIP static proxy'
-                  : 'Login with Fyers first to enable live order execution'
+                !status.connected
+                  ? 'Login with Fyers first to enable live order execution'
+                  : orderBlockedReason
+                    ? orderBlockedReason
+                    : 'Review & manually confirm a Fyers v3 order via TrueIP static proxy'
               }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Place Fyers Order</span>
+              <span>{orderBlockedReason ? 'Awaiting Alert' : 'Place Fyers Order'}</span>
             </button>
           )}
 
@@ -331,8 +337,20 @@ export const FyersConnectionCard: React.FC<FyersConnectionCardProps> = ({
             {status.proxyHost || 'Not configured'}
           </strong>
         </span>
-        <span>Routing: Orders &amp; IP check only (direct market data)</span>
+        {status.redirectUri && (
+          <span className="break-all">
+            Redirect: <strong className="text-slate-700">{status.redirectUri}</strong>
+          </span>
+        )}
+        <span>Execution: Alert-gated · Manual confirm (no auto-trading)</span>
+        <span>Routing: Orders &amp; IP check only</span>
       </div>
+
+      {orderDraft && orderBlockedReason && (
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+          {orderBlockedReason}
+        </div>
+      )}
 
       {status.missingEnv.length > 0 && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
@@ -374,7 +392,7 @@ export const FyersConnectionCard: React.FC<FyersConnectionCardProps> = ({
       )}
 
       {/* Manual Order Confirmation Panel for RSI(4)/WMA(21) 1h Scanner */}
-      {showOrderConfirm && orderDraft && (
+      {showOrderConfirm && orderDraft && !orderBlockedReason && (
         <div className="rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-semibold text-slate-900">

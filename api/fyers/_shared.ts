@@ -100,9 +100,14 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return out;
 }
 
+function getPrimaryHost(req: HttpReqLike): string {
+  const raw = getHeader(req, 'x-forwarded-host') || getHeader(req, 'host');
+  return raw.split(',')[0]?.trim() ?? '';
+}
+
 function getCookieSecurityMode(req: HttpReqLike): { secure: boolean; sameSite: 'Lax' | 'None' } {
-  const host = (getHeader(req, 'x-forwarded-host') || getHeader(req, 'host')).toLowerCase();
-  const proto = getHeader(req, 'x-forwarded-proto').toLowerCase();
+  const host = getPrimaryHost(req).toLowerCase();
+  const proto = getHeader(req, 'x-forwarded-proto').split(',')[0]?.trim().toLowerCase() ?? '';
   const appUrl = (process.env['APP_URL'] ?? '').toLowerCase();
   const isLocalPlainHttp =
     (host.startsWith('localhost') || host.startsWith('127.0.0.1')) && proto !== 'https';
@@ -208,7 +213,7 @@ function isAllowedMutationOrigin(req: HttpReqLike): boolean {
   }
 
   const allowedOrigins = new Set<string>();
-  const host = getHeader(req, 'x-forwarded-host') || getHeader(req, 'host');
+  const host = getPrimaryHost(req);
   if (host) {
     allowedOrigins.add(`https://${host}`);
     allowedOrigins.add(`http://${host}`);
@@ -575,6 +580,7 @@ export async function handleFyersStatus(req: HttpReqLike, res: HttpResLike): Pro
     proxyHost: proxyMeta.valid ? proxyMeta.safeHostPort : null,
     appIdMasked: maskAppId(cfg.appId),
     redirectUriConfigured: Boolean(cfg.redirectUri),
+    redirectUri: cfg.redirectUri || null,
     expiresAtIst: hasToken ? labelIst : null,
     missingEnv: [
       !cfg.appId ? 'FYERS_APP_ID' : null,

@@ -11,6 +11,7 @@ import {
   handleFyersOrder,
   handleFyersStatus,
 } from './api/fyers/_shared.js';
+import { handleAdvanceDecline } from './api/advance-decline.js';
 
 dotenv.config();
 
@@ -650,6 +651,10 @@ async function startServer() {
   });
   app.post('/api/fyers/order', (req, res) => {
     void handleFyersOrder(req, res);
+  });
+
+  app.get('/api/advance-decline', (req, res) => {
+    void handleAdvanceDecline(req, res);
   });
 
   const fetchNifty5mCandles = async (): Promise<CandlePoint[]> => {

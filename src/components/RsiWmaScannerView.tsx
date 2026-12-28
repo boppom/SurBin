@@ -349,6 +349,13 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             estPrice: effectiveEntryPremium,
             scannerTag: 'RSIWMA1H',
           }}
+          orderBlockedReason={
+            scan.status === 'TRIGGERED'
+              ? undefined
+              : scan.status === 'ARMED'
+                ? 'Alert armed — waiting for breakout candle before order placement unlocks.'
+                : 'No alert generated yet — order placement stays locked until an alert triggers.'
+          }
         />
       )}
 

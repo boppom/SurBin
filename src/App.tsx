@@ -37,6 +37,7 @@ import backtestPy from '../python_bot/backtest.py?raw';
 import requirementsTxt from '../python_bot/requirements.txt?raw';
 import readmeMd from '../python_bot/README.md?raw';
 
+import { AdvanceDeclineCard } from './components/AdvanceDeclineCard';
 import { BacktestView } from './components/BacktestView';
 import { BtstScannerView } from './components/BtstScannerView';
 import { CandlestickChart } from './components/CandlestickChart';
@@ -52,6 +53,7 @@ import { StrategyConfigPanel } from './components/StrategyConfigPanel';
 import { TodayTradesPnLCard } from './components/TodayTradesPnLCard';
 import { FyersConnectionCard, FyersSessionStatus } from './components/FyersConnectionCard';
 import {
+  AdvanceDeclinePayload,
   AlertFeedItem,
   AlertOrder,
   AlertSourceTag,
@@ -326,6 +328,7 @@ export default function App() {
     proxyHost: null,
     appIdMasked: '',
     redirectUriConfigured: false,
+    redirectUri: null,
     expiresAtIst: null,
     missingEnv: [],
     notice: null,
@@ -344,6 +347,7 @@ export default function App() {
         proxyHost?: string | null;
         appIdMasked?: string;
         redirectUriConfigured?: boolean;
+        redirectUri?: string | null;
         expiresAtIst?: string | null;
         missingEnv?: string[];
       };
@@ -355,6 +359,7 @@ export default function App() {
         proxyHost: data.proxyHost ?? null,
         appIdMasked: data.appIdMasked ?? '',
         redirectUriConfigured: Boolean(data.redirectUriConfigured),
+        redirectUri: data.redirectUri ?? null,
         expiresAtIst: data.expiresAtIst ?? null,
         missingEnv: Array.isArray(data.missingEnv) ? data.missingEnv : [],
         notice: noticeOverride !== undefined ? noticeOverride : prev.notice,
@@ -518,6 +523,9 @@ export default function App() {
   const [indexDivergence, setIndexDivergence] = useState<IndexDivergencePayload | null>(null);
   const [divergenceLoading, setDivergenceLoading] = useState(false);
   const [divergenceError, setDivergenceError] = useState<string | null>(null);
+  const [advanceDecline, setAdvanceDecline] = useState<AdvanceDeclinePayload | null>(null);
+  const [adLoading, setAdLoading] = useState(false);
+  const [adError, setAdError] = useState<string | null>(null);
   const [alertFeed, setAlertFeed] = useState<AlertFeedItem[]>([]);
 
   const [armedAlert, setArmedAlert] = useState<{
@@ -1267,11 +1275,63 @@ export default function App() {
     }
   };
 
+  const fetchAdvanceDecline = async (options?: {
+    silent?: boolean;
+    initialLoad?: boolean;
+  }) => {
+    if (!options?.silent) {
+      setAdLoading(true);
+      setAdError(null);
+    }
+    try {
+      let payload: AdvanceDeclinePayload | null = null;
+      let lastErr: Error | null = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const resp = await fetch(`/api/advance-decline?t=${Date.now()}`, {
+            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+          });
+          const rawText = await resp.text();
+          const trimmed = rawText.trim();
+          if (!trimmed.startsWith('{')) {
+            throw new Error(`Breadth feed returned non-JSON response (HTTP ${resp.status}).`);
+          }
+          const parsed = JSON.parse(trimmed) as AdvanceDeclinePayload & { error?: string };
+          if (!resp.ok || !parsed.ok) {
+            throw new Error(parsed.error || `Advance/Decline feed returned HTTP ${resp.status}`);
+          }
+          payload = parsed;
+          break;
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error('Unable to load Advance / Decline');
+          if (attempt < 1) {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+      }
+      if (!payload) {
+        throw lastErr ?? new Error('Unable to load Advance / Decline');
+      }
+      setAdvanceDecline(payload);
+      setAdError(null);
+    } catch (err) {
+      if (!options?.silent) {
+        setAdError(
+          err instanceof Error ? err.message : 'Unable to fetch live Advance / Decline breadth'
+        );
+      }
+    } finally {
+      setAdLoading(false);
+    }
+  };
+
   const handleSyncLiveMarket = async (
     weekOffsetOverride?: number,
     options?: { silent?: boolean; initialLoad?: boolean }
   ) => {
     void fetchIndexDivergence(options);
+    void fetchAdvanceDecline(options);
     const expIdx = weekOffsetOverride ?? config.expiryWeekOffset;
     const otherIdx = expIdx === 0 ? 1 : 0;
     setSyncingLive(true);
@@ -3240,6 +3300,13 @@ export default function App() {
                   trendTransitions={todayTrendTransitions}
                 />
               </div>
+
+              <AdvanceDeclineCard
+                data={advanceDecline}
+                loading={adLoading}
+                error={adError}
+                onRefresh={() => void fetchAdvanceDecline({ silent: false })}
+              />
 
               {alertFeed.length > 0 && (() => {
                 const topAlert = alertFeed[0];

@@ -531,5 +531,29 @@ export interface IndexDivergencePayload {
   days: IndexDiversionDaySummary[];
 }
 
+export type BreadthSentiment = 'BULLISH' | 'BEARISH' | 'MIXED';
 
+export interface BreadthIndexEntry {
+  key: string;
+  label: string;
+  indexName: string;
+  last: number;
+  percentChange: number;
+  advances: number;
+  declines: number;
+  unchanged: number;
+  total: number;
+  adRatio: number | null;
+  advancePct: number;
+  declinePct: number;
+  sentiment: BreadthSentiment;
+}
 
+export interface AdvanceDeclinePayload {
+  ok: boolean;
+  source: string;
+  exchangeTimestamp: string;
+  lastUpdatedIst: string;
+  indices: BreadthIndexEntry[];
+  sectors: BreadthIndexEntry[];
+}
