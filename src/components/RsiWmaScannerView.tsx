@@ -7,8 +7,11 @@ import {
   calcCapitalPct,
   calculateRsiWmaOptionRisk,
   computeOptionBars,
+  doesBarTouchLevel,
   formatFyersOptionSymbol,
   formatSignedPct,
+  RSI_OPTION_VWAP_TOLERANCE,
+  RSI_STRIKE_OFFSET,
   scanRsiWmaScanner,
 } from '../utils/screenerEngine';
 import { CopyStrikeButton } from './CopyStrikeButton';
@@ -79,10 +82,11 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
 
   const activeSide: 'CE' | 'PE' = scan.direction;
   const signalAtm = Math.round(scan.entrySpot / config.strikeStep) * config.strikeStep;
+  const atmTag = activeSide === 'CE' ? `ATM+${RSI_STRIKE_OFFSET}` : `ATM-${RSI_STRIKE_OFFSET}`;
   const targetStrike =
     activeSide === 'CE'
-      ? signalAtm + config.strikeOffset * config.strikeStep
-      : signalAtm - config.strikeOffset * config.strikeStep;
+      ? signalAtm + RSI_STRIKE_OFFSET * config.strikeStep
+      : signalAtm - RSI_STRIKE_OFFSET * config.strikeStep;
 
   const currQuote = liveChainByWeek[0]?.[targetStrike];
   const nextQuote = liveChainByWeek[1]?.[targetStrike];
@@ -116,7 +120,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         scan.entrySpot,
         activeSide,
         config.strikeStep,
-        config.strikeOffset,
+        RSI_STRIKE_OFFSET,
         config.lotSize,
         config.lots,
         config.estimatedAtmPremium,
@@ -129,7 +133,6 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       scan.entrySpot,
       activeSide,
       config.strikeStep,
-      config.strikeOffset,
       config.lotSize,
       config.lots,
       config.estimatedAtmPremium,
@@ -146,7 +149,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         scan.entrySpot,
         activeSide,
         config.strikeStep,
-        config.strikeOffset,
+        RSI_STRIKE_OFFSET,
         config.lotSize,
         config.lots,
         config.estimatedAtmPremium,
@@ -159,7 +162,6 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       scan.entrySpot,
       activeSide,
       config.strikeStep,
-      config.strikeOffset,
       config.lotSize,
       config.lots,
       config.estimatedAtmPremium,
@@ -175,7 +177,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         scan.entrySpot,
         activeSide,
         config.strikeStep,
-        config.strikeOffset,
+        RSI_STRIKE_OFFSET,
         config.lotSize,
         config.lots,
         config.estimatedAtmPremium,
@@ -188,7 +190,6 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
       scan.entrySpot,
       activeSide,
       config.strikeStep,
-      config.strikeOffset,
       config.lotSize,
       config.lots,
       config.estimatedAtmPremium,
@@ -293,6 +294,27 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
     ]
   );
 
+  const latestOptBar = optionBars[optionBars.length - 1] ?? null;
+  const latestOptVwap =
+    latestOptBar &&
+    typeof latestOptBar.vwap === 'number' &&
+    Number.isFinite(latestOptBar.vwap)
+      ? latestOptBar.vwap
+      : null;
+  const optVwapDiff =
+    latestOptVwap !== null
+      ? Number((liveChainDisplayLtp - latestOptVwap).toFixed(2))
+      : null;
+  const optVwapAbsDiff = optVwapDiff !== null ? Math.abs(optVwapDiff) : null;
+  const isOptionLiveNearVwap =
+    optVwapAbsDiff !== null && optVwapAbsDiff <= RSI_OPTION_VWAP_TOLERANCE;
+  const isLatestOptBarTouchingVwap = Boolean(
+    latestOptBar &&
+      doesBarTouchLevel(latestOptBar, latestOptBar.vwap, RSI_OPTION_VWAP_TOLERANCE)
+  );
+  const hasArmedSetup = scan.status === 'ARMED' || scan.status === 'TRIGGERED';
+  const isRsiEntryReady = hasArmedSetup && isOptionLiveNearVwap;
+
   const rsiBullishBias = scan.latestBar.rsi4 >= scan.latestBar.rsiWma21;
 
   const chartSwitcher = (
@@ -350,11 +372,13 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             scannerTag: 'RSIWMA1H',
           }}
           orderBlockedReason={
-            scan.status === 'TRIGGERED'
+            isRsiEntryReady
               ? undefined
-              : scan.status === 'ARMED'
-                ? 'Alert armed — waiting for breakout candle before order placement unlocks.'
-                : 'No alert generated yet — order placement stays locked until an alert triggers.'
+              : hasArmedSetup
+                ? latestOptVwap !== null && optVwapDiff !== null
+                  ? `Spot ${activeSide} armed (${scan.setupTime}) — waiting for ${contract.strike} ${activeSide} (${atmTag}) LTP ₹${liveChainDisplayLtp.toFixed(2)} to touch Option VWAP ₹${latestOptVwap.toFixed(2)} (±₹${RSI_OPTION_VWAP_TOLERANCE.toFixed(2)}; currently ${optVwapDiff >= 0 ? '+' : ''}₹${optVwapDiff.toFixed(2)} away).`
+                  : `Spot ${activeSide} armed — waiting for ${contract.strike} ${activeSide} (${atmTag}) Option VWAP data.`
+                : `Waiting for Spot RSI/WMA armed candle — once formed, tracks ${atmTag} strike for Option VWAP touch (±₹${RSI_OPTION_VWAP_TOLERANCE}).`
           }
         />
       )}
@@ -548,20 +572,27 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           </div>
         </div>
 
-        {/* Armed Trigger Alert Strip (1 clear line when awaiting High/Low break) */}
-        {scan.status === 'ARMED' && scan.setupTriggerLevel !== null && (
-          <div className="px-3.5 py-2 bg-blue-600 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+        {/* Armed / Option VWAP Entry Strip (spot breakout ignored, ATM+1 strike) */}
+        {hasArmedSetup && (
+          <div
+            className={`px-3.5 py-2 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
+              isOptionLiveNearVwap ? 'bg-emerald-700' : 'bg-blue-600'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold">
-                ARMED CANDLE ({scan.signalTime}) · Enter {contract.displayName} when
-                Spot breaks {activeSide === 'CE' ? 'HIGH >' : 'LOW <'}{' '}
-                {scan.setupTriggerLevel.toFixed(1)}
+                {isOptionLiveNearVwap
+                  ? `ENTRY READY · ${contract.displayName} (${atmTag}) AT OPTION VWAP (±₹${RSI_OPTION_VWAP_TOLERANCE})`
+                  : `ARMED ${activeSide} (${scan.setupTime}) · WATCH ${contract.displayName} (${atmTag}) FOR VWAP TOUCH (±₹${RSI_OPTION_VWAP_TOLERANCE})`}
               </span>
               <CopyStrikeButton copyText={contract.displayName} />
             </div>
             <span>
-              Live LTP ₹{liveChainDisplayLtp.toFixed(2)} · SL ₹{rsiRisk.optionSlValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(-rsiRisk.optionRiskPts, effectiveEntryPremium))}) · 1:3 Tgt ₹
-              {rsiRisk.optionTargetValue.toFixed(2)} ({formatSignedPct(calcCapitalPct(rsiRisk.optionRewardPts, effectiveEntryPremium))})
+              Opt LTP ₹{liveChainDisplayLtp.toFixed(2)}
+              {latestOptVwap !== null && optVwapDiff !== null
+                ? ` vs Opt VWAP ₹${latestOptVwap.toFixed(2)} (${optVwapDiff >= 0 ? '+' : ''}₹${optVwapDiff.toFixed(2)})`
+                : ' · Opt VWAP syncing...'}
+              {!isOptionLiveNearVwap && isLatestOptBarTouchingVwap ? ' · Bar touched VWAP' : ''}
             </span>
           </div>
         )}
@@ -579,11 +610,17 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               ₹{liveChainDisplayLtp.toFixed(2)}
             </p>
             <p className="text-[11px] font-mono text-slate-600">
-              {matchedTriggeredTrade
-                ? `Entry ₹${effectiveEntryPremium.toFixed(2)} · Cap ₹${Math.round(
-                    effectiveEntryPremium * contract.quantity
-                  ).toLocaleString('en-IN')}`
-                : `Spot ${scan.entrySpot.toFixed(1)} · Cap ₹${contract.capitalRequired.toLocaleString('en-IN')}`}
+              {latestOptVwap !== null && optVwapDiff !== null ? (
+                <span className={isOptionLiveNearVwap ? 'text-emerald-700 font-bold' : 'text-fuchsia-700 font-semibold'}>
+                  VWAP ₹{latestOptVwap.toFixed(2)} ({optVwapDiff >= 0 ? '+' : ''}₹{optVwapDiff.toFixed(2)})
+                </span>
+              ) : matchedTriggeredTrade ? (
+                `Entry ₹${effectiveEntryPremium.toFixed(2)} · Cap ₹${Math.round(
+                  effectiveEntryPremium * contract.quantity
+                ).toLocaleString('en-IN')}`
+              ) : (
+                `Spot ${scan.entrySpot.toFixed(1)} · Cap ₹${contract.capitalRequired.toLocaleString('en-IN')}`
+              )}
             </p>
           </div>
 

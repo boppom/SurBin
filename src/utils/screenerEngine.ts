@@ -481,6 +481,18 @@ function calcSessionVwap(
   return out;
 }
 
+export const RSI_OPTION_VWAP_TOLERANCE = 2;
+export const RSI_STRIKE_OFFSET = 1;
+
+export function doesBarTouchLevel(
+  bar: { low: number; high: number },
+  level: number | null | undefined,
+  tolerance = 0
+): boolean {
+  if (typeof level !== 'number' || !Number.isFinite(level)) return false;
+  return bar.low - tolerance <= level && bar.high + tolerance >= level;
+}
+
 export function computeOptionBars(
   bars: ComputedBar[],
   strike: number,
@@ -1211,7 +1223,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       rsiSetupLow = pendingRsiBull.low;
       rsiSlLevel = pendingRsiBull.low;
       rsiSetupTime = pendingRsiBull.time;
-      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} (armed ${pendingRsiBull.time}) · BUY ATM CE (SL ${pendingRsiBull.low.toFixed(1)})`;
+      rsiReason = `Broke Cross High ${pendingRsiBull.high.toFixed(1)} (armed ${pendingRsiBull.time}) · Enter ATM CE when Option hits VWAP ±₹${RSI_OPTION_VWAP_TOLERANCE} (SL ${pendingRsiBull.low.toFixed(1)})`;
       pendingRsiBull = null;
     } else if (pendingRsiBear !== null && bar.low < pendingRsiBear.low) {
       rsiBearTrigger = true;
@@ -1219,7 +1231,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
       rsiSetupLow = pendingRsiBear.low;
       rsiSlLevel = pendingRsiBear.high;
       rsiSetupTime = pendingRsiBear.time;
-      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} (armed ${pendingRsiBear.time}) · BUY ATM PE (SL ${pendingRsiBear.high.toFixed(1)})`;
+      rsiReason = `Broke Cross Low ${pendingRsiBear.low.toFixed(1)} (armed ${pendingRsiBear.time}) · Enter ATM PE when Option hits VWAP ±₹${RSI_OPTION_VWAP_TOLERANCE} (SL ${pendingRsiBear.high.toFixed(1)})`;
       pendingRsiBear = null;
     }
 
@@ -1231,7 +1243,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
         rsiSetupLow = bar.low;
         rsiSlLevel = bar.low;
         rsiSetupTime = bar.time;
-        rsiReason = `RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · ARMED CE High > ${bar.high.toFixed(1)} (SL ${bar.low.toFixed(1)})`;
+        rsiReason = `RSI(${cfg.rsiPeriod}) crossed ABOVE WMA(${cfg.rsiWmaPeriod}) · ARMED CE → Watch ATM+${RSI_STRIKE_OFFSET} CE for Option VWAP touch (±₹${RSI_OPTION_VWAP_TOLERANCE}) [spot breakout ignored]`;
       }
     } else if (bar.rsiCrossDown) {
       pendingRsiBull = null;
@@ -1241,7 +1253,7 @@ export function computeBars(candles: Candle[], cfg: StrategyConfig): ComputedBar
         rsiSetupLow = bar.low;
         rsiSlLevel = bar.high;
         rsiSetupTime = bar.time;
-        rsiReason = `RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · ARMED PE Low < ${bar.low.toFixed(1)} (SL ${bar.high.toFixed(1)})`;
+        rsiReason = `RSI(${cfg.rsiPeriod}) crossed BELOW WMA(${cfg.rsiWmaPeriod}) · ARMED PE → Watch ATM-${RSI_STRIKE_OFFSET} PE for Option VWAP touch (±₹${RSI_OPTION_VWAP_TOLERANCE}) [spot breakout ignored]`;
       }
     }
 
@@ -1459,52 +1471,15 @@ export function scanRsiWmaScanner(
   };
   let activeState: RsiActiveState | null = null;
 
-  for (const b of dayBars) {
-    if (activeState !== null) {
-      const currState: RsiActiveState = activeState;
-      if (currState.direction === 'CE') {
-        if (b.low < currState.slSpot || b.rsiCrossDown) {
-          activeState = null;
-        }
-      } else {
-        if (b.high > currState.slSpot || b.rsiCrossUp) {
-          activeState = null;
-        }
-      }
-    }
-
-    const carriedSetupTime: string =
-      activeState !== null ? activeState.setupTime : b.time;
-
-    if (b.rsiBullTrigger && b.rsiSetupHigh !== null && b.rsiSlLevel !== null) {
-      const entrySpot = Number(Math.max(b.rsiSetupHigh, b.open).toFixed(2));
-      activeState = {
-        status: 'TRIGGERED',
-        direction: 'CE',
-        bar: b,
-        setupTime: b.rsiSetupTime ?? carriedSetupTime,
-        entrySpot,
-        slSpot: b.rsiSlLevel,
-        triggerLevel: b.rsiSetupHigh,
-      };
-    } else if (b.rsiBearTrigger && b.rsiSetupLow !== null && b.rsiSlLevel !== null) {
-      const entrySpot = Number(Math.min(b.rsiSetupLow, b.open).toFixed(2));
-      activeState = {
-        status: 'TRIGGERED',
-        direction: 'PE',
-        bar: b,
-        setupTime: b.rsiSetupTime ?? carriedSetupTime,
-        entrySpot,
-        slSpot: b.rsiSlLevel,
-        triggerLevel: b.rsiSetupLow,
-      };
-    } else if (b.rsiCrossUp) {
+  // Spot breakout is ignored for RSI/WMA entry: track the latest Spot armed candle (including carried from prior day)
+  for (const b of bars) {
+    if (b.rsiCrossUp) {
       activeState = {
         status: 'ARMED',
         direction: 'CE',
         bar: b,
         setupTime: b.time,
-        entrySpot: b.high,
+        entrySpot: b.close,
         slSpot: b.low,
         triggerLevel: b.high,
       };
@@ -1514,7 +1489,7 @@ export function scanRsiWmaScanner(
         direction: 'PE',
         bar: b,
         setupTime: b.time,
-        entrySpot: b.low,
+        entrySpot: b.close,
         slSpot: b.high,
         triggerLevel: b.low,
       };
@@ -2482,6 +2457,40 @@ export function buildTodayTradesForScanner(params: {
   let tradeNo = 0;
   let lastArmedCeTime = '';
   let lastArmedPeTime = '';
+  type PendingRsiOptEntry = {
+    direction: 'CE' | 'PE';
+    armedTime: string;
+    armedSpot: number;
+    spotSl: number;
+    strike: number;
+  };
+  let pendingRsiOptEntry: PendingRsiOptEntry | null = null;
+  if (scannerName === 'RSI(4)/WMA(21)') {
+    for (const prevBar of bars) {
+      if (splitBarTime(prevBar.time).dayKey >= dayKey) break;
+      if (prevBar.rsiCrossUp) {
+        const atm = calculateAtmStrike(prevBar.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'CE',
+          armedTime: prevBar.time,
+          armedSpot: prevBar.close,
+          spotSl: prevBar.low,
+          strike: atm + RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+        lastArmedCeTime = prevBar.time;
+      } else if (prevBar.rsiCrossDown) {
+        const atm = calculateAtmStrike(prevBar.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'PE',
+          armedTime: prevBar.time,
+          armedSpot: prevBar.close,
+          spotSl: prevBar.high,
+          strike: atm - RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+        lastArmedPeTime = prevBar.time;
+      }
+    }
+  }
   let btstEnteredToday = false;
 
   const finalizeTrade = (
@@ -2756,16 +2765,77 @@ export function buildTodayTradesForScanner(params: {
           : b.close;
       spotSl = b.kcMiddle;
       reason = b.kcReason;
-    } else if (scannerName === 'RSI(4)/WMA(21)' && (b.rsiBullTrigger || b.rsiBearTrigger)) {
-      triggered = true;
-      direction = b.rsiBullTrigger ? 'CE' : 'PE';
-      const lvl = direction === 'CE' ? b.rsiSetupHigh : b.rsiSetupLow;
-      entrySpot =
-        lvl !== null
-          ? Number((direction === 'CE' ? Math.max(lvl, b.open) : Math.min(lvl, b.open)).toFixed(2))
-          : b.close;
-      spotSl = b.rsiSlLevel ?? (direction === 'CE' ? b.low : b.high);
-      reason = b.rsiReason;
+    }
+
+    let rsiLockedStrike: number | null = null;
+    let rsiLockedOptEntry: number | null = null;
+    let rsiLockedArmedTime: string | null = null;
+
+    if (scannerName === 'RSI(4)/WMA(21)') {
+      if (b.rsiCrossUp) {
+        const atm = calculateAtmStrike(b.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'CE',
+          armedTime: b.time,
+          armedSpot: b.close,
+          spotSl: b.low,
+          strike: atm + RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      } else if (b.rsiCrossDown) {
+        const atm = calculateAtmStrike(b.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'PE',
+          armedTime: b.time,
+          armedSpot: b.close,
+          spotSl: b.high,
+          strike: atm - RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      }
+
+      if (pendingRsiOptEntry !== null && pendingRsiOptEntry.armedTime !== b.time) {
+        const pending = pendingRsiOptEntry;
+        const expTmp = getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveExpiryIso);
+        const qStrike = liveChain?.[pending.strike];
+        const symStrike = pending.direction === 'CE' ? qStrike?.ceSymbol : qStrike?.peSymbol;
+        const liveStrikeLtp =
+          pending.direction === 'CE' ? qStrike?.ceLtp ?? null : qStrike?.peLtp ?? null;
+        const realRowsForStrike = symStrike ? realOptionCandlesBySymbol?.[symStrike] : undefined;
+        const optSeries = computeOptionBars(
+          dayBars,
+          pending.strike,
+          pending.direction,
+          expTmp.dteDays,
+          liveStrikeLtp,
+          cfg.optionDelta,
+          cfg.impliedVolatility,
+          cfg.rsiPeriod,
+          cfg.rsiWmaPeriod,
+          realRowsForStrike
+        );
+        const optBar = optSeries.find((ob) => ob.time === b.time);
+        if (
+          optBar &&
+          typeof optBar.vwap === 'number' &&
+          Number.isFinite(optBar.vwap) &&
+          doesBarTouchLevel(optBar, optBar.vwap, RSI_OPTION_VWAP_TOLERANCE)
+        ) {
+          triggered = true;
+          direction = pending.direction;
+          entrySpot = pending.armedSpot;
+          spotSl = pending.spotSl;
+          rsiLockedStrike = pending.strike;
+          rsiLockedArmedTime = pending.armedTime;
+          rsiLockedOptEntry = Number(
+            Math.min(optBar.high, Math.max(optBar.low, optBar.vwap)).toFixed(2)
+          );
+          const atmTag =
+            pending.direction === 'CE'
+              ? `ATM+${RSI_STRIKE_OFFSET}`
+              : `ATM-${RSI_STRIKE_OFFSET}`;
+          reason = `Spot armed ${pending.armedTime} (${pending.direction}) · ${pending.strike} ${pending.direction} (${atmTag}) touched Option VWAP ₹${optBar.vwap.toFixed(1)} (±₹${RSI_OPTION_VWAP_TOLERANCE}) [spot ignored]`;
+          pendingRsiOptEntry = null;
+        }
+      }
     } else if (scannerName === 'BTST (3:15 PM)' && !btstEnteredToday) {
       const { hhmm } = splitBarTime(b.time);
 
@@ -2788,17 +2858,24 @@ export function buildTodayTradesForScanner(params: {
 
     if (triggered) {
       if (scannerName === 'BTST (3:15 PM)') btstEnteredToday = true;
-      const effectiveOffset = scannerName === 'BTST (3:15 PM)' ? 0 : cfg.strikeOffset;
+      const effectiveOffset =
+        scannerName === 'BTST (3:15 PM)'
+          ? 0
+          : scannerName === 'RSI(4)/WMA(21)'
+            ? RSI_STRIKE_OFFSET
+            : cfg.strikeOffset;
       const expInfo = getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveExpiryIso);
       const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
       const strike =
-        direction === 'CE'
+        rsiLockedStrike ??
+        (direction === 'CE'
           ? atm + effectiveOffset * cfg.strikeStep
-          : atm - effectiveOffset * cfg.strikeStep;
+          : atm - effectiveOffset * cfg.strikeStep);
 
       const realEntryCandle = getRealOptCandle(b, strike, direction);
-      let optEntry = mapOptPrice(entrySpot, strike, direction, expInfo.dteDays);
-      if (realEntryCandle) {
+      let optEntry =
+        rsiLockedOptEntry ?? mapOptPrice(entrySpot, strike, direction, expInfo.dteDays);
+      if (rsiLockedOptEntry === null && realEntryCandle) {
         if (scannerName === 'EMA+ST' || scannerName === 'BTST (3:15 PM)') {
           optEntry = Number(realEntryCandle.close.toFixed(2));
         } else {
@@ -2825,6 +2902,10 @@ export function buildTodayTradesForScanner(params: {
         cfg.impliedVolatility,
         liveExpiryIso
       );
+      if (rsiLockedArmedTime) {
+        lastArmedCeTime = direction === 'CE' ? rsiLockedArmedTime : lastArmedCeTime;
+        lastArmedPeTime = direction === 'PE' ? rsiLockedArmedTime : lastArmedPeTime;
+      }
 
       let optSlVal: number;
       let optTgtVal: number;
@@ -3688,12 +3769,99 @@ function runSingleScannerSixMonth(
   let openPositions: OpenPos[] = [];
   let tradeNo = 0;
   const isBtstScanner = scannerName === 'BTST (3:15 PM)';
+  const isRsiScanner = scannerName === 'RSI(4)/WMA(21)';
   const btstEnteredDays = new Set<string>();
 
   const mapOpt = (spot: number, entrySpot: number, entryOpt: number, dir: 'CE' | 'PE') => {
     const diff = dir === 'CE' ? spot - entrySpot : entrySpot - spot;
     return Number(Math.max(1, entryOpt + diff * cfg.optionDelta).toFixed(2));
   };
+
+  let pendingRsiOptEntry: {
+    direction: 'CE' | 'PE';
+    armedTime: string;
+    armedSpot: number;
+    spotSl: number;
+    strike: number;
+  } | null = null;
+  let currentDayStartIdx = 0;
+
+  const evalRsiOptionBarWithVwap = (
+    strike: number,
+    dir: 'CE' | 'PE',
+    fromIdx: number,
+    toIdx: number
+  ) => {
+    const isCe = dir === 'CE';
+    let cumPV = 0;
+    let cumVol = 0;
+    let tpSum = 0;
+    let count = 0;
+    let lastBar = { open: 1, high: 1, low: 1, close: 1, vwap: 1 };
+
+    for (let k = fromIdx; k <= toIdx; k++) {
+      const bk = allBars[k];
+      const open = estimateOptionPremium(bk.open, strike, dir, 3, cfg.impliedVolatility);
+      const close = estimateOptionPremium(bk.close, strike, dir, 3, cfg.impliedVolatility);
+      const pHigh = estimateOptionPremium(
+        isCe ? bk.high : bk.low,
+        strike,
+        dir,
+        3,
+        cfg.impliedVolatility
+      );
+      const pLow = estimateOptionPremium(
+        isCe ? bk.low : bk.high,
+        strike,
+        dir,
+        3,
+        cfg.impliedVolatility
+      );
+      const high = Number(Math.max(open, close, pHigh, pLow).toFixed(2));
+      const low = Number(Math.min(open, close, pHigh, pLow).toFixed(2));
+      const tp = (high + low + close) / 3;
+      const vol = Number.isFinite(bk.volume) && bk.volume > 0 ? bk.volume : 0;
+      cumPV += tp * vol;
+      cumVol += vol;
+      tpSum += tp;
+      count += 1;
+      const vwap = Number((cumVol > 0 ? cumPV / cumVol : tpSum / Math.max(1, count)).toFixed(2));
+      lastBar = { open, high, low, close, vwap };
+    }
+
+    return lastBar;
+  };
+
+  // Seed pendingRsiOptEntry from warmup bars so a carried-over armed setup is tracked cleanly
+  if (isRsiScanner) {
+    for (let k = 0; k < warmup; k++) {
+      const bk = allBars[k];
+      const dKey = splitBarTime(bk.time).dayKey;
+      const prevDKey = k > 0 ? splitBarTime(allBars[k - 1].time).dayKey : dKey;
+      if (k === 0 || bk.isDayFirstCandle || dKey !== prevDKey) {
+        currentDayStartIdx = k;
+      }
+      if (bk.rsiCrossUp) {
+        const atm = calculateAtmStrike(bk.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'CE',
+          armedTime: bk.time,
+          armedSpot: bk.close,
+          spotSl: bk.low,
+          strike: atm + RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      } else if (bk.rsiCrossDown) {
+        const atm = calculateAtmStrike(bk.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'PE',
+          armedTime: bk.time,
+          armedSpot: bk.close,
+          spotSl: bk.high,
+          strike: atm - RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      }
+    }
+  }
 
   for (let i = warmup; i < allBars.length; i++) {
     const b = allBars[i];
@@ -3702,11 +3870,23 @@ function runSingleScannerSixMonth(
     const nextDayStarts =
       i > warmup && splitBarTime(allBars[i - 1].time).dayKey !== dayKey;
 
+    if (i === 0 || nextDayStarts || b.isDayFirstCandle) {
+      currentDayStartIdx = i;
+    }
+
     // Force close any stray intraday open position at day change (BTST carries overnight to next morning)
     if (nextDayStarts && openPositions.length > 0 && !isBtstScanner) {
       const prevBar = allBars[i - 1];
       for (const pos of openPositions) {
-        const optExit = mapOpt(prevBar.close, pos.entrySpot, pos.optionEntry, pos.direction);
+        const optExit = isRsiScanner
+          ? estimateOptionPremium(
+              prevBar.close,
+              pos.atmStrike,
+              pos.direction,
+              3,
+              cfg.impliedVolatility
+            )
+          : mapOpt(prevBar.close, pos.entrySpot, pos.optionEntry, pos.direction);
         const pnlPts = Number((optExit - pos.optionEntry).toFixed(2));
         trades.push({
           tradeNo: pos.tradeNo,
@@ -3807,9 +3987,42 @@ function runSingleScannerSixMonth(
           exitReason = 'END_OF_BACKTEST';
         }
       } else {
-        optHigh = mapOpt(isCe ? b.high : b.low, pos.entrySpot, pos.optionEntry, pos.direction);
-        optLow = mapOpt(isCe ? b.low : b.high, pos.entrySpot, pos.optionEntry, pos.direction);
-        optClose = mapOpt(b.close, pos.entrySpot, pos.optionEntry, pos.direction);
+        if (isRsiScanner) {
+          const optOpen = estimateOptionPremium(
+            b.open,
+            pos.atmStrike,
+            pos.direction,
+            3,
+            cfg.impliedVolatility
+          );
+          optClose = estimateOptionPremium(
+            b.close,
+            pos.atmStrike,
+            pos.direction,
+            3,
+            cfg.impliedVolatility
+          );
+          const pHigh = estimateOptionPremium(
+            isCe ? b.high : b.low,
+            pos.atmStrike,
+            pos.direction,
+            3,
+            cfg.impliedVolatility
+          );
+          const pLow = estimateOptionPremium(
+            isCe ? b.low : b.high,
+            pos.atmStrike,
+            pos.direction,
+            3,
+            cfg.impliedVolatility
+          );
+          optHigh = Number(Math.max(optOpen, optClose, pHigh, pLow).toFixed(2));
+          optLow = Number(Math.min(optOpen, optClose, pHigh, pLow).toFixed(2));
+        } else {
+          optHigh = mapOpt(isCe ? b.high : b.low, pos.entrySpot, pos.optionEntry, pos.direction);
+          optLow = mapOpt(isCe ? b.low : b.high, pos.entrySpot, pos.optionEntry, pos.direction);
+          optClose = mapOpt(b.close, pos.entrySpot, pos.optionEntry, pos.direction);
+        }
         pos.highSinceEntry = Math.max(pos.highSinceEntry, optHigh);
         exitPrice = optClose;
 
@@ -3941,6 +4154,29 @@ function runSingleScannerSixMonth(
     }
     openPositions = remaining;
 
+    // For RSI(4)/WMA(21), always track the latest spot armed candle even outside entry window or at max positions
+    if (isRsiScanner) {
+      if (b.rsiCrossUp) {
+        const atm = calculateAtmStrike(b.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'CE',
+          armedTime: b.time,
+          armedSpot: b.close,
+          spotSl: b.low,
+          strike: atm + RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      } else if (b.rsiCrossDown) {
+        const atm = calculateAtmStrike(b.close, cfg.strikeStep);
+        pendingRsiOptEntry = {
+          direction: 'PE',
+          armedTime: b.time,
+          armedSpot: b.close,
+          spotSl: b.high,
+          strike: atm - RSI_STRIKE_OFFSET * cfg.strikeStep,
+        };
+      }
+    }
+
     if (i >= allBars.length - 1) continue;
 
     if (isBtstScanner) {
@@ -3949,23 +4185,26 @@ function runSingleScannerSixMonth(
     } else {
       // Intraday entry window (09:15 to 15:00 IST)
       if (hhmm > cfg.entryEndHhmm) continue;
-      const allowNewEntry =
-        scannerName === 'RSI(4)/WMA(21)'
-          ? openPositions.length < 2
-          : openPositions.length === 0;
+      const allowNewEntry = isRsiScanner
+        ? openPositions.length < 2
+        : openPositions.length === 0;
       if (!allowNewEntry) continue;
     }
 
     let triggered = false;
     let direction: 'CE' | 'PE' = 'CE';
     let entrySpot = b.close;
+    let riskEntrySpot = b.close;
     let spotSl = b.low;
     let logicReason = '';
+    let rsiLockedStrike: number | null = null;
+    let rsiLockedOptEntry: number | null = null;
 
     if (scannerName === 'EMA+ST' && (b.bullTrigger || b.bearTrigger)) {
       triggered = true;
       direction = b.bullTrigger ? 'CE' : 'PE';
       entrySpot = b.close;
+      riskEntrySpot = b.close;
       const spotMoveSl = cfg.stopLossPoints / Math.max(0.2, cfg.optionDelta);
       spotSl = Number((direction === 'CE' ? entrySpot - spotMoveSl : entrySpot + spotMoveSl).toFixed(2));
       logicReason = b.triggerReason;
@@ -3977,29 +4216,50 @@ function runSingleScannerSixMonth(
         lvl !== null
           ? Number((direction === 'CE' ? Math.max(lvl, b.open) : Math.min(lvl, b.open)).toFixed(2))
           : b.close;
+      riskEntrySpot = entrySpot;
       spotSl = b.kcMiddle;
       logicReason = b.kcReason;
-    } else if (scannerName === 'RSI(4)/WMA(21)' && (b.rsiBullTrigger || b.rsiBearTrigger)) {
-      triggered = true;
-      direction = b.rsiBullTrigger ? 'CE' : 'PE';
-      const lvl = direction === 'CE' ? b.rsiSetupHigh : b.rsiSetupLow;
-      entrySpot =
-        lvl !== null
-          ? Number((direction === 'CE' ? Math.max(lvl, b.open) : Math.min(lvl, b.open)).toFixed(2))
-          : b.close;
-      spotSl = b.rsiSlLevel ?? (direction === 'CE' ? b.low : b.high);
-      logicReason = b.rsiReason;
+    } else if (
+      isRsiScanner &&
+      pendingRsiOptEntry !== null &&
+      pendingRsiOptEntry.armedTime !== b.time
+    ) {
+      const pending = pendingRsiOptEntry;
+      const optBar = evalRsiOptionBarWithVwap(
+        pending.strike,
+        pending.direction,
+        currentDayStartIdx,
+        i
+      );
+      if (doesBarTouchLevel(optBar, optBar.vwap, RSI_OPTION_VWAP_TOLERANCE)) {
+        triggered = true;
+        direction = pending.direction;
+        entrySpot = b.close;
+        riskEntrySpot = pending.armedSpot;
+        spotSl = pending.spotSl;
+        rsiLockedStrike = pending.strike;
+        rsiLockedOptEntry = Number(
+          Math.min(optBar.high, Math.max(optBar.low, optBar.vwap)).toFixed(2)
+        );
+        const atmTag =
+          pending.direction === 'CE'
+            ? `ATM+${RSI_STRIKE_OFFSET}`
+            : `ATM-${RSI_STRIKE_OFFSET}`;
+        logicReason = `Spot armed ${pending.armedTime} (${pending.direction}) · ${pending.strike} ${pending.direction} (${atmTag}) touched Option VWAP ₹${optBar.vwap.toFixed(1)} (±₹${RSI_OPTION_VWAP_TOLERANCE}) [spot ignored]`;
+      }
     } else if (isBtstScanner) {
       if (b.rsi4 > 70) {
         triggered = true;
         direction = 'CE';
         entrySpot = b.close;
+        riskEntrySpot = b.close;
         spotSl = b.low;
         logicReason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} > 70 -> ATM CE`;
       } else if (b.rsi4 < 30) {
         triggered = true;
         direction = 'PE';
         entrySpot = b.close;
+        riskEntrySpot = b.close;
         spotSl = b.high;
         logicReason = `5m BTST Alert after 3:20 PM (${b.time}): RSI(${cfg.rsiPeriod}) ${b.rsi4.toFixed(1)} < 30 -> ATM PE`;
       }
@@ -4014,14 +4274,22 @@ function runSingleScannerSixMonth(
     }
 
     if (isBtstScanner) btstEnteredDays.add(dayKey);
+    if (isRsiScanner) pendingRsiOptEntry = null;
 
-    const effectiveOffset = isBtstScanner ? 0 : cfg.strikeOffset;
+    const effectiveOffset = isBtstScanner
+      ? 0
+      : isRsiScanner
+        ? RSI_STRIKE_OFFSET
+        : cfg.strikeOffset;
     const atm = calculateAtmStrike(entrySpot, cfg.strikeStep);
     const strike =
-      direction === 'CE'
+      rsiLockedStrike ??
+      (direction === 'CE'
         ? atm + effectiveOffset * cfg.strikeStep
-        : atm - effectiveOffset * cfg.strikeStep;
-    const estEntry = estimateOptionPremium(entrySpot, strike, direction, 3, cfg.impliedVolatility);
+        : atm - effectiveOffset * cfg.strikeStep);
+    const estEntry =
+      rsiLockedOptEntry ??
+      estimateOptionPremium(entrySpot, strike, direction, 3, cfg.impliedVolatility);
 
     let optSl: number;
     let optTgt: number;
@@ -4037,14 +4305,14 @@ function runSingleScannerSixMonth(
         scannerName === 'Keltner (50,1)'
           ? calculateKeltnerOptionRisk({
               optionEntry: estEntry,
-              entrySpot,
+              entrySpot: riskEntrySpot,
               kcMiddleSpot: spotSl,
               optionType: direction,
               optionDelta: cfg.optionDelta,
             })
           : calculateRsiWmaOptionRisk({
               optionEntry: estEntry,
-              entrySpot,
+              entrySpot: riskEntrySpot,
               candleSlSpot: spotSl,
               optionType: direction,
               optionDelta: cfg.optionDelta,

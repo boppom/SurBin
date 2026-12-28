@@ -70,7 +70,7 @@ const SCANNER_META: Record<
     color: '#7C3AED',
     badgeBg: 'bg-violet-50 text-violet-800 border-violet-200',
     borderActive: 'border-violet-600 ring-2 ring-violet-500/20',
-    shortDescription: '1-hour momentum oscillator scanner for NIFTY ATM option swings.',
+    shortDescription: '1-hour spot armed candle → ATM+1 CE / ATM-1 PE Option VWAP (±₹2) touch entry [spot ignored].',
   },
   'BTST (3:15 PM)': {
     color: '#D97706',
@@ -314,7 +314,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           )}
           {multiSummary.reports['RSI(4)/WMA(21)'].barsTested > 0 && (
             <p className="text-[11px] font-mono text-violet-800">
-              RSI(4)/WMA(21) (1h): {multiSummary.reports['RSI(4)/WMA(21)'].barsTested.toLocaleString('en-IN')} × 1h bars (Yahoo 1Y real hourly)
+              RSI(4)/WMA(21) (1h): {multiSummary.reports['RSI(4)/WMA(21)'].barsTested.toLocaleString('en-IN')} × 1h bars (Yahoo 1Y real hourly) · ATM+1 CE / ATM-1 PE · Option VWAP (±₹2) touch entry · Spot ignored
             </p>
           )}
           {dataMeta.error && (
@@ -555,7 +555,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500">
-            EMA+ST / KC (15m) · RSI/WMA (1h) · BTST 15:20–15:30 (5m) → Next 09:30 Exit
+            EMA+ST / KC (15m) · RSI/WMA (1h · ATM±1 Opt VWAP ±₹2) · BTST 15:20–15:30 (5m) → Next 09:30 Exit
           </span>
         </div>
 
@@ -1126,7 +1126,9 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
               {formatScannerDisplayName(selectedScanner)} — 1-Year Trade Ledger ({filteredTrades.length} trades)
             </h3>
             <p className="text-xs text-slate-500">
-              ATM Strike, Capital Required, Option Entry, SL/TSL, Target, Option Exit, and P&amp;L
+              {selectedScanner === 'RSI(4)/WMA(21)'
+                ? 'ATM+1 CE / ATM-1 PE Strike, Option VWAP (±₹2) Entry, SL/TSL, Target, Option Exit, and P&L [spot ignored]'
+                : 'ATM Strike, Capital Required, Option Entry, SL/TSL, Target, Option Exit, and P&L'}
             </p>
           </div>
 
@@ -1286,6 +1288,11 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
                           <span className="block font-mono text-[11px] text-slate-500 mt-0.5">
                             Spot {t.entrySpot.toFixed(0)} → {t.exitSpot.toFixed(0)}
                           </span>
+                          {selectedScanner === 'RSI(4)/WMA(21)' && t.logicReason && (
+                            <span className="block font-mono text-[10px] text-violet-700 mt-0.5 max-w-[260px] truncate" title={t.logicReason}>
+                              {t.logicReason}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
                           ₹{t.capitalRequired.toLocaleString('en-IN', { maximumFractionDigits: 0 })}

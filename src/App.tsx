@@ -85,6 +85,7 @@ import {
   generateOneYearFallbackCandles,
   getNseMarketStatus,
   getRealtimeEmaVerdict,
+  RSI_STRIKE_OFFSET,
   runMultiScannerSixMonthBacktest,
   scanBtstScanner,
   scanDayFromFirstCandle,
@@ -951,8 +952,8 @@ export default function App() {
   const rsiVerdictAtm = Math.round(rsiScan.entrySpot / config.strikeStep) * config.strikeStep;
   const rsiVerdictStrike =
     rsiScan.direction === 'CE'
-      ? rsiVerdictAtm + config.strikeOffset * config.strikeStep
-      : rsiVerdictAtm - config.strikeOffset * config.strikeStep;
+      ? rsiVerdictAtm + RSI_STRIKE_OFFSET * config.strikeStep
+      : rsiVerdictAtm - RSI_STRIKE_OFFSET * config.strikeStep;
   const rsiQuote = liveChainByWeek[config.expiryWeekOffset]?.[rsiVerdictStrike];
   const rsiLiveLtp =
     rsiScan.direction === 'CE' ? rsiQuote?.ceLtp ?? null : rsiQuote?.peLtp ?? null;
@@ -962,7 +963,7 @@ export default function App() {
         rsiScan.entrySpot,
         rsiScan.direction,
         config.strikeStep,
-        config.strikeOffset,
+        RSI_STRIKE_OFFSET,
         config.lotSize,
         config.lots,
         config.estimatedAtmPremium,
@@ -975,7 +976,6 @@ export default function App() {
       rsiScan.entrySpot,
       rsiScan.direction,
       config.strikeStep,
-      config.strikeOffset,
       config.lotSize,
       config.lots,
       config.estimatedAtmPremium,
