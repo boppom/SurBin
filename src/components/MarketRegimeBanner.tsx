@@ -89,7 +89,7 @@ export const MarketRegimeBanner: React.FC<MarketRegimeBannerProps> = ({
                 ? 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
             }`}
-            title="When ON, blocks EMA+ST new option buying alerts during SIDEWAYS_NO_TRADE regime"
+            title="When ON, blocks EMA+ST, Keltner (50,1), and RSI(4)/WMA(21) entries when trend is SIDEWAYS or does not match signal direction"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{gateEnabled ? 'Gate: ON' : 'Gate: OFF'}</span>

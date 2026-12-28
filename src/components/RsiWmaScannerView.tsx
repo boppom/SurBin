@@ -1,11 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, RefreshCw } from 'lucide-react';
-import { Candle, ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
+import {
+  Candle,
+  ComputedBar,
+  SpotRegimeAssessment,
+  StrategyConfig,
+  TodayTradeEntry,
+} from '../types/screener';
 import {
   aggregateCandlesTo1h,
   buildTodayTradesForScanner,
   calcCapitalPct,
   calculateRsiWmaOptionRisk,
+  checkTrendAlignment,
   computeOptionBars,
   doesBarTouchLevel,
   formatFyersOptionSymbol,
@@ -58,6 +65,9 @@ interface RsiWmaScannerViewProps {
   fyersStatus?: FyersSessionStatus;
   onRefreshFyersStatus?: () => void;
   onLogoutFyers?: () => Promise<void>;
+  spotRegime?: SpotRegimeAssessment;
+  spotRegimeBars?: ComputedBar[];
+  regimeGateEnabled?: boolean;
 }
 
 export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
@@ -75,6 +85,9 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
   fyersStatus,
   onRefreshFyersStatus,
   onLogoutFyers,
+  spotRegime,
+  spotRegimeBars,
+  regimeGateEnabled = true,
 }) => {
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
 
@@ -208,8 +221,18 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         liveChain: liveChainByWeek[config.expiryWeekOffset],
         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
         realOptionCandlesBySymbol: hourlyOptionCandlesBySymbol,
+        regimeGateEnabled,
+        spotRegimeBars,
       }),
-    [bars, config, liveChainByWeek, liveExpiryByWeek, hourlyOptionCandlesBySymbol]
+    [
+      bars,
+      config,
+      liveChainByWeek,
+      liveExpiryByWeek,
+      hourlyOptionCandlesBySymbol,
+      regimeGateEnabled,
+      spotRegimeBars,
+    ]
   );
 
   const latestOpenTrade = useMemo(
@@ -312,8 +335,13 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
     latestOptBar &&
       doesBarTouchLevel(latestOptBar, latestOptBar.vwap, RSI_OPTION_VWAP_TOLERANCE)
   );
+  const rsiTrendCheck = useMemo(
+    () => checkTrendAlignment(spotRegime?.regime, activeSide),
+    [spotRegime?.regime, activeSide]
+  );
+  const blockedByTrend = Boolean(regimeGateEnabled && spotRegime && !rsiTrendCheck.allowed);
   const hasArmedSetup = scan.status === 'ARMED' || scan.status === 'TRIGGERED';
-  const isRsiEntryReady = hasArmedSetup && isOptionLiveNearVwap;
+  const isRsiEntryReady = hasArmedSetup && isOptionLiveNearVwap && !blockedByTrend;
 
   const rsiBullishBias = scan.latestBar.rsi4 >= scan.latestBar.rsiWma21;
 
@@ -372,13 +400,15 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
             scannerTag: 'RSIWMA1H',
           }}
           orderBlockedReason={
-            isRsiEntryReady
-              ? undefined
-              : hasArmedSetup
-                ? latestOptVwap !== null && optVwapDiff !== null
-                  ? `Spot ${activeSide} armed (${scan.setupTime}) — waiting for ${contract.strike} ${activeSide} (${atmTag}) LTP ₹${liveChainDisplayLtp.toFixed(2)} to touch Option VWAP ₹${latestOptVwap.toFixed(2)} (±₹${RSI_OPTION_VWAP_TOLERANCE.toFixed(2)}; currently ${optVwapDiff >= 0 ? '+' : ''}₹${optVwapDiff.toFixed(2)} away).`
-                  : `Spot ${activeSide} armed — waiting for ${contract.strike} ${activeSide} (${atmTag}) Option VWAP data.`
-                : `Waiting for Spot RSI/WMA armed candle — once formed, tracks ${atmTag} strike for Option VWAP touch (±₹${RSI_OPTION_VWAP_TOLERANCE}).`
+            blockedByTrend && spotRegime
+              ? `${rsiTrendCheck.reason} — ${spotRegime.regime.replace(/_/g, ' ')}.`
+              : isRsiEntryReady
+                ? undefined
+                : hasArmedSetup
+                  ? latestOptVwap !== null && optVwapDiff !== null
+                    ? `Spot ${activeSide} armed (${scan.setupTime}) — waiting for ${contract.strike} ${activeSide} (${atmTag}) LTP ₹${liveChainDisplayLtp.toFixed(2)} to touch Option VWAP ₹${latestOptVwap.toFixed(2)} (±₹${RSI_OPTION_VWAP_TOLERANCE.toFixed(2)}; currently ${optVwapDiff >= 0 ? '+' : ''}₹${optVwapDiff.toFixed(2)} away).`
+                    : `Spot ${activeSide} armed — waiting for ${contract.strike} ${activeSide} (${atmTag}) Option VWAP data.`
+                  : `Waiting for Spot RSI/WMA armed candle — once formed, tracks ${atmTag} strike for Option VWAP touch (±₹${RSI_OPTION_VWAP_TOLERANCE}).`
           }
         />
       )}
@@ -573,7 +603,17 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         </div>
 
         {/* Armed / Option VWAP Entry Strip (spot breakout ignored, ATM+1 strike) */}
-        {hasArmedSetup && (
+        {blockedByTrend && hasArmedSetup && spotRegime ? (
+          <div className="px-3.5 py-2 bg-amber-600 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">
+                ENTRY BLOCKED · TREND NOT MATCHING ({spotRegime.regime.replace(/_/g, ' ')}) · {contract.displayName} ({atmTag})
+              </span>
+              <CopyStrikeButton copyText={contract.displayName} />
+            </div>
+            <span>{rsiTrendCheck.reason}</span>
+          </div>
+        ) : hasArmedSetup ? (
           <div
             className={`px-3.5 py-2 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
               isOptionLiveNearVwap ? 'bg-emerald-700' : 'bg-blue-600'
@@ -595,7 +635,7 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               {!isOptionLiveNearVwap && isLatestOptBarTouchingVwap ? ' · Bar touched VWAP' : ''}
             </span>
           </div>
-        )}
+        ) : null}
 
         {/* Clear Numeric SL / TSL / Target Value Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
@@ -840,7 +880,9 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
         </div>
         <button
           type="button"
-          onClick={() =>
+          disabled={blockedByTrend}
+          onClick={() => {
+            if (blockedByTrend) return;
             onLogRsiAlert({
               barClose: scan.entrySpot,
               barTime: scan.signalTime,
@@ -856,12 +898,16 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
               strike: contract.strike,
               quantity: contract.quantity,
               capitalRequired: Math.round(effectiveEntryPremium * contract.quantity),
-            })
-          }
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            });
+          }}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            blockedByTrend
+              ? 'bg-amber-100 text-amber-900 border border-amber-300 cursor-not-allowed'
+              : 'text-white bg-slate-900 hover:bg-slate-800 cursor-pointer'
+          }`}
         >
           <BellRing className="w-3.5 h-3.5" />
-          <span>Log RSI Alert</span>
+          <span>{blockedByTrend ? 'Entry Blocked (Trend Mismatch)' : 'Log RSI Alert'}</span>
         </button>
       </section>
     </div>

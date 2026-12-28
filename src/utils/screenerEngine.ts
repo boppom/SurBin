@@ -2358,6 +2358,8 @@ export function buildTodayTradesForScanner(params: {
   >;
   liveExpiryIso?: string | null;
   realOptionCandlesBySymbol?: Record<string, Candle[]>;
+  regimeGateEnabled?: boolean;
+  spotRegimeBars?: ComputedBar[];
 }): TodayTradeEntry[] {
   const {
     scannerName,
@@ -2366,6 +2368,8 @@ export function buildTodayTradesForScanner(params: {
     liveChain,
     liveExpiryIso,
     realOptionCandlesBySymbol,
+    regimeGateEnabled = true,
+    spotRegimeBars,
   } = params;
   if (bars.length === 0) return [];
 
@@ -2492,6 +2496,39 @@ export function buildTodayTradesForScanner(params: {
     }
   }
   let btstEnteredToday = false;
+
+  const isIntradayRegimeGated = scannerName !== 'BTST (3:15 PM)' && regimeGateEnabled;
+  const regimeSrcBars =
+    spotRegimeBars && spotRegimeBars.length > 0 ? spotRegimeBars : bars;
+  const regimeSrcLabels = isIntradayRegimeGated
+    ? precomputeSpotRegimeLabels(regimeSrcBars)
+    : [];
+  const getBarRegime = (bar: ComputedBar): SpotRegimeLabel => {
+    if (!isIntradayRegimeGated || regimeSrcBars.length === 0) return 'TRENDING_BULLISH';
+    const exactIdx = regimeSrcBars.findIndex((rb) => rb.time === bar.time);
+    if (exactIdx >= 0) return regimeSrcLabels[exactIdx] ?? 'SIDEWAYS_NO_TRADE';
+    if (typeof bar.ts === 'number' && Number.isFinite(bar.ts)) {
+      let bestIdx = -1;
+      for (let k = 0; k < regimeSrcBars.length; k++) {
+        const rt = regimeSrcBars[k].ts;
+        if (typeof rt === 'number' && Number.isFinite(rt) && rt <= bar.ts) {
+          bestIdx = k;
+        }
+      }
+      if (bestIdx >= 0) return regimeSrcLabels[bestIdx] ?? 'SIDEWAYS_NO_TRADE';
+    }
+    const targetDay = splitBarTime(bar.time).dayKey;
+    const targetHhmm = splitBarTime(bar.time).hhmm;
+    let fallbackIdx = -1;
+    for (let k = 0; k < regimeSrcBars.length; k++) {
+      const p = splitBarTime(regimeSrcBars[k].time);
+      if (p.dayKey === targetDay && p.hhmm <= targetHhmm) {
+        fallbackIdx = k;
+      }
+    }
+    if (fallbackIdx >= 0) return regimeSrcLabels[fallbackIdx] ?? 'SIDEWAYS_NO_TRADE';
+    return regimeSrcLabels[regimeSrcLabels.length - 1] ?? 'SIDEWAYS_NO_TRADE';
+  };
 
   const finalizeTrade = (
     pos: ActiveTrade,
@@ -2833,7 +2870,6 @@ export function buildTodayTradesForScanner(params: {
               ? `ATM+${RSI_STRIKE_OFFSET}`
               : `ATM-${RSI_STRIKE_OFFSET}`;
           reason = `Spot armed ${pending.armedTime} (${pending.direction}) · ${pending.strike} ${pending.direction} (${atmTag}) touched Option VWAP ₹${optBar.vwap.toFixed(1)} (±₹${RSI_OPTION_VWAP_TOLERANCE}) [spot ignored]`;
-          pendingRsiOptEntry = null;
         }
       }
     } else if (scannerName === 'BTST (3:15 PM)' && !btstEnteredToday) {
@@ -2856,7 +2892,16 @@ export function buildTodayTradesForScanner(params: {
       }
     }
 
+    if (triggered && isIntradayRegimeGated) {
+      const barRegime = getBarRegime(b);
+      const trendCheck = checkTrendAlignment(barRegime, direction);
+      if (!trendCheck.allowed) {
+        triggered = false;
+      }
+    }
+
     if (triggered) {
+      if (scannerName === 'RSI(4)/WMA(21)') pendingRsiOptEntry = null;
       if (scannerName === 'BTST (3:15 PM)') btstEnteredToday = true;
       const effectiveOffset =
         scannerName === 'BTST (3:15 PM)'
@@ -3542,6 +3587,31 @@ export function generateOneYearFallbackCandles(): Candle[] {
 }
 
 export const generateSixMonthFallbackCandles = generateOneYearFallbackCandles;
+
+export function checkTrendAlignment(
+  regime: SpotRegimeLabel | null | undefined,
+  direction: 'CE' | 'PE'
+): { allowed: boolean; reason: string } {
+  if (!regime || regime === 'SIDEWAYS_NO_TRADE') {
+    return {
+      allowed: false,
+      reason: 'Entry blocked — trend not matching (market is SIDEWAYS / NO TRADE)',
+    };
+  }
+  if (direction === 'CE' && regime !== 'TRENDING_BULLISH') {
+    return {
+      allowed: false,
+      reason: 'Entry blocked — trend not matching (CE signal vs TRENDING BEARISH)',
+    };
+  }
+  if (direction === 'PE' && regime !== 'TRENDING_BEARISH') {
+    return {
+      allowed: false,
+      reason: 'Entry blocked — trend not matching (PE signal vs TRENDING BULLISH)',
+    };
+  }
+  return { allowed: true, reason: '' };
+}
 
 function precomputeSpotRegimeLabels(bars: ComputedBar[]): SpotRegimeLabel[] {
   const n = bars.length;

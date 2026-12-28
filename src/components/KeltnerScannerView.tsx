@@ -1,10 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
-import { ComputedBar, StrategyConfig, TodayTradeEntry } from '../types/screener';
+import {
+  ComputedBar,
+  SpotRegimeAssessment,
+  StrategyConfig,
+  TodayTradeEntry,
+} from '../types/screener';
 import {
   buildTodayTradesForScanner,
   calcCapitalPct,
   calculateKeltnerOptionRisk,
+  checkTrendAlignment,
   computeOptionBars,
   formatFyersOptionSymbol,
   formatSignedPct,
@@ -49,6 +55,8 @@ interface KeltnerScannerViewProps {
   }) => void;
   onSyncTodayToJournal?: (trades: TodayTradeEntry[]) => void;
   onOpenJournal?: () => void;
+  spotRegime?: SpotRegimeAssessment;
+  regimeGateEnabled?: boolean;
 }
 
 export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
@@ -63,6 +71,8 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
   onLogKeltnerAlert,
   onSyncTodayToJournal,
   onOpenJournal,
+  spotRegime,
+  regimeGateEnabled = true,
 }) => {
   const [chartView, setChartView] = useState<'both' | 'option' | 'spot'>('both');
   const [copiedType, setCopiedType] = useState<'strike' | 'symbol' | null>(null);
@@ -210,6 +220,12 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
     ]
   );
 
+  const kcTrendCheck = useMemo(
+    () => checkTrendAlignment(spotRegime?.regime, activeSide),
+    [spotRegime?.regime, activeSide]
+  );
+  const blockedByTrend = Boolean(regimeGateEnabled && spotRegime && !kcTrendCheck.allowed);
+
   const todayTrades = useMemo(
     () =>
       buildTodayTradesForScanner({
@@ -218,8 +234,9 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
         cfg: config,
         liveChain: liveChainByWeek[config.expiryWeekOffset],
         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+        regimeGateEnabled,
       }),
-    [bars, config, liveChainByWeek, liveExpiryByWeek]
+    [bars, config, liveChainByWeek, liveExpiryByWeek, regimeGateEnabled]
   );
 
   const handleCopy = async (type: 'strike' | 'symbol', value: string) => {
@@ -482,6 +499,15 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
             </button>
           </div>
         </div>
+
+        {blockedByTrend && scan.status !== 'WAIT' && spotRegime && (
+          <div className="px-3.5 py-2 bg-amber-600 text-white rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <span className="font-bold">
+              ENTRY BLOCKED · TREND NOT MATCHING ({spotRegime.regime.replace(/_/g, ' ')})
+            </span>
+            <span>{kcTrendCheck.reason}</span>
+          </div>
+        )}
 
         {/* Aligned Current Expiry & Next Expiry Selector */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -754,7 +780,9 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
         </div>
         <button
           type="button"
-          onClick={() =>
+          disabled={blockedByTrend}
+          onClick={() => {
+            if (blockedByTrend) return;
             onLogKeltnerAlert({
               barClose: scan.entrySpot,
               barTime: scan.signalTime,
@@ -770,12 +798,16 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
               strike: contract.strike,
               quantity: contract.quantity,
               capitalRequired: contract.capitalRequired,
-            })
-          }
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            });
+          }}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            blockedByTrend
+              ? 'bg-amber-100 text-amber-900 border border-amber-300 cursor-not-allowed'
+              : 'text-white bg-slate-900 hover:bg-slate-800 cursor-pointer'
+          }`}
         >
           <BellRing className="w-3.5 h-3.5" />
-          <span>Log KC Alert</span>
+          <span>{blockedByTrend ? 'Entry Blocked (Trend Mismatch)' : 'Log KC Alert'}</span>
         </button>
       </div>
     </div>

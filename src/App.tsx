@@ -72,6 +72,7 @@ import {
   calculateKeltnerOptionRisk,
   calculateOptionLevels,
   calculateRsiWmaOptionRisk,
+  checkTrendAlignment,
   classifySpotMarketRegime,
   computeBars,
   computeOptionBars,
@@ -518,6 +519,9 @@ export default function App() {
   const lastKcArmedKeyRef = useRef<string>('');
   const lastRsiArmedKeyRef = useRef<string>('');
   const lastBtstArmedKeyRef = useRef<string>('');
+  const lastEmaBlockedKeyRef = useRef<string>('');
+  const lastKcBlockedKeyRef = useRef<string>('');
+  const lastRsiBlockedKeyRef = useRef<string>('');
   const lastTrendRegimeRef = useRef<SpotRegimeLabel | ''>('');
   const lastTrendTransitionIdRef = useRef<string>('');
   const lastDiversionKeyRef = useRef<string>('');
@@ -542,6 +546,7 @@ export default function App() {
     optionSl: number;
     optionTarget: number;
     capitalRequired: number;
+    blockedReason?: string;
   } | null>(null);
   const [journalTab, setJournalTab] = useState<
     'RSI(4)/WMA(21)' | 'BTST (3:15 PM)' | 'Keltner (50,1)' | 'EMA+ST'
@@ -617,8 +622,9 @@ export default function App() {
         cfg: config,
         liveChain: liveChainByWeek[config.expiryWeekOffset],
         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+        regimeGateEnabled,
       }),
-    [computedBars, config, liveChainByWeek, liveExpiryByWeek]
+    [computedBars, config, liveChainByWeek, liveExpiryByWeek, regimeGateEnabled]
   );
 
   const multiBacktestSummary = useMemo(
@@ -1889,12 +1895,30 @@ export default function App() {
       if (activeTab === 'screener') {
         setArmedAlert(null);
       }
-      const regimeAllowsEma =
-        !regimeGateEnabled ||
-        (verdict.status === 'BUY_CE' && liveRegime.regime === 'TRENDING_BULLISH') ||
-        (verdict.status === 'BUY_PE' && liveRegime.regime === 'TRENDING_BEARISH');
+      const emaTrendCheck = checkTrendAlignment(liveRegime.regime, verdict.direction);
+      const regimeAllowsEma = !regimeGateEnabled || emaTrendCheck.allowed;
 
       if (
+        (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') &&
+        verdict.entryCandleClosed &&
+        verdict.signalBar.isClosed !== false &&
+        !regimeAllowsEma
+      ) {
+        const emaBlockedKey = `EMA-BLOCKED|${verdict.signalTime}|${verdict.direction}|${liveRegime.regime}`;
+        if (emaBlockedKey !== lastEmaBlockedKeyRef.current) {
+          lastEmaBlockedKeyRef.current = emaBlockedKey;
+          pushFeedItem({
+            id: emaBlockedKey,
+            source: 'EMA+ST',
+            kind: 'armed',
+            direction: verdict.direction,
+            timestamp: verdict.signalTime,
+            title: `EMA+ST ENTRY BLOCKED · Trend Not Matching`,
+            detail: `${emaTrendCheck.reason} · ${verdict.reason}`,
+            tabTarget: 'screener',
+          });
+        }
+      } else if (
         (verdict.status === 'BUY_CE' || verdict.status === 'BUY_PE') &&
         verdict.entryCandleClosed &&
         verdict.signalBar.isClosed !== false &&
@@ -1972,6 +1996,9 @@ export default function App() {
         nextExpiries[expIdx]
       );
 
+      const kcTrendCheck = checkTrendAlignment(liveRegime.regime, kcLive.direction);
+      const kcBlockedByTrend = regimeGateEnabled && !kcTrendCheck.allowed;
+
       if (kcLive.status === 'ARMED' && kcLive.setupTriggerLevel !== null) {
         if (activeTab === 'keltner') {
           const kcRsk = calculateKeltnerOptionRisk({
@@ -1992,9 +2019,10 @@ export default function App() {
             optionSl: kcRsk.optionSlValue,
             optionTarget: kcRsk.optionTargetValue,
             capitalRequired: kcCon.capitalRequired,
+            blockedReason: kcBlockedByTrend ? kcTrendCheck.reason : undefined,
           });
         }
-        const armedKey = `KC-ARMED|${kcLive.signalTime}|${kcLive.direction}`;
+        const armedKey = `KC-ARMED|${kcLive.signalTime}|${kcLive.direction}|${kcBlockedByTrend ? 'BLK' : 'OK'}`;
         if (armedKey !== lastKcArmedKeyRef.current) {
           lastKcArmedKeyRef.current = armedKey;
           pushFeedItem({
@@ -2003,12 +2031,14 @@ export default function App() {
             kind: 'armed',
             direction: kcLive.direction,
             timestamp: kcLive.signalTime,
-            title: `KELTNER ARMED ${kcLive.direction} · ${kcCon.displayName}`,
-            detail: kcLive.reason,
+            title: kcBlockedByTrend
+              ? `KELTNER ENTRY BLOCKED · Trend Not Matching`
+              : `KELTNER ARMED ${kcLive.direction} · ${kcCon.displayName}`,
+            detail: kcBlockedByTrend ? `${kcTrendCheck.reason} · ${kcLive.reason}` : kcLive.reason,
             strikeLabel: kcCon.displayName,
             tabTarget: 'keltner',
           });
-          if (soundEnabled && !options?.initialLoad) {
+          if (!kcBlockedByTrend && soundEnabled && !options?.initialLoad) {
             playAlertSound(
               'KELTNER',
               kcLive.direction === 'CE',
@@ -2022,27 +2052,45 @@ export default function App() {
       }
 
       if (kcLive.status === 'TRIGGERED') {
-        const kcSignalKey = `KC|${kcLive.signalTime}|${kcLive.direction}`;
-        if (kcSignalKey !== lastKcSignalKeyRef.current) {
-          lastKcSignalKeyRef.current = kcSignalKey;
-          pushFeedItem({
-            id: kcSignalKey,
-            source: 'Keltner (50,1)',
-            kind: 'entry',
-            direction: kcLive.direction,
-            timestamp: kcLive.signalTime,
-            title: `KELTNER ENTRY · BUY ${kcCon.displayName}`,
-            detail: kcLive.reason,
-            strikeLabel: kcCon.displayName,
-            tabTarget: 'keltner',
-          });
-          if (soundEnabled && !options?.initialLoad) {
-            playAlertSound(
-              'KELTNER',
-              kcLive.direction === 'CE',
-              'entry',
-              voiceEnabled ? `Keltner entry ${kcLive.direction}` : undefined
-            );
+        if (kcBlockedByTrend) {
+          const kcBlockedKey = `KC-BLOCKED|${kcLive.signalTime}|${kcLive.direction}|${liveRegime.regime}`;
+          if (kcBlockedKey !== lastKcBlockedKeyRef.current) {
+            lastKcBlockedKeyRef.current = kcBlockedKey;
+            pushFeedItem({
+              id: kcBlockedKey,
+              source: 'Keltner (50,1)',
+              kind: 'armed',
+              direction: kcLive.direction,
+              timestamp: kcLive.signalTime,
+              title: `KELTNER ENTRY BLOCKED · Trend Not Matching`,
+              detail: `${kcTrendCheck.reason} · ${kcLive.reason}`,
+              strikeLabel: kcCon.displayName,
+              tabTarget: 'keltner',
+            });
+          }
+        } else {
+          const kcSignalKey = `KC|${kcLive.signalTime}|${kcLive.direction}`;
+          if (kcSignalKey !== lastKcSignalKeyRef.current) {
+            lastKcSignalKeyRef.current = kcSignalKey;
+            pushFeedItem({
+              id: kcSignalKey,
+              source: 'Keltner (50,1)',
+              kind: 'entry',
+              direction: kcLive.direction,
+              timestamp: kcLive.signalTime,
+              title: `KELTNER ENTRY · BUY ${kcCon.displayName}`,
+              detail: kcLive.reason,
+              strikeLabel: kcCon.displayName,
+              tabTarget: 'keltner',
+            });
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertSound(
+                'KELTNER',
+                kcLive.direction === 'CE',
+                'entry',
+                voiceEnabled ? `Keltner entry ${kcLive.direction}` : undefined
+              );
+            }
           }
         }
       }
@@ -2052,8 +2100,8 @@ export default function App() {
         Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
       const rsiStrk =
         rsiLive.direction === 'CE'
-          ? rsiAtm + config.strikeOffset * config.strikeStep
-          : rsiAtm - config.strikeOffset * config.strikeStep;
+          ? rsiAtm + RSI_STRIKE_OFFSET * config.strikeStep
+          : rsiAtm - RSI_STRIKE_OFFSET * config.strikeStep;
       const rsiQ = nextChains[expIdx]?.[rsiStrk];
       const rsiLtpVal =
         rsiLive.direction === 'CE' ? rsiQ?.ceLtp ?? null : rsiQ?.peLtp ?? null;
@@ -2061,7 +2109,7 @@ export default function App() {
         rsiLive.entrySpot,
         rsiLive.direction,
         config.strikeStep,
-        config.strikeOffset,
+        RSI_STRIKE_OFFSET,
         config.lotSize,
         config.lots,
         config.estimatedAtmPremium,
@@ -2070,6 +2118,8 @@ export default function App() {
         config.impliedVolatility,
         nextExpiries[expIdx]
       );
+      const rsiTrendCheck = checkTrendAlignment(liveRegime.regime, rsiLive.direction);
+      const rsiBlockedByTrend = regimeGateEnabled && !rsiTrendCheck.allowed;
 
       if (rsiLive.status === 'ARMED' && rsiLive.setupTriggerLevel !== null) {
         if (activeTab === 'rsi_wma') {
@@ -2091,9 +2141,10 @@ export default function App() {
             optionSl: rsiRsk.optionSlValue,
             optionTarget: rsiRsk.optionTargetValue,
             capitalRequired: rsiCon.capitalRequired,
+            blockedReason: rsiBlockedByTrend ? rsiTrendCheck.reason : undefined,
           });
         }
-        const armedKey = `RSI-ARMED|${rsiLive.signalTime}|${rsiLive.direction}`;
+        const armedKey = `RSI-ARMED|${rsiLive.signalTime}|${rsiLive.direction}|${rsiBlockedByTrend ? 'BLK' : 'OK'}`;
         if (armedKey !== lastRsiArmedKeyRef.current) {
           lastRsiArmedKeyRef.current = armedKey;
           pushFeedItem({
@@ -2102,12 +2153,14 @@ export default function App() {
             kind: 'armed',
             direction: rsiLive.direction,
             timestamp: rsiLive.signalTime,
-            title: `RSI/WMA (1h) ARMED ${rsiLive.direction} · ${rsiCon.displayName}`,
-            detail: rsiLive.reason,
+            title: rsiBlockedByTrend
+              ? `RSI/WMA (1h) ENTRY BLOCKED · Trend Not Matching`
+              : `RSI/WMA (1h) ARMED ${rsiLive.direction} · ${rsiCon.displayName}`,
+            detail: rsiBlockedByTrend ? `${rsiTrendCheck.reason} · ${rsiLive.reason}` : rsiLive.reason,
             strikeLabel: rsiCon.displayName,
             tabTarget: 'rsi_wma',
           });
-          if (soundEnabled && !options?.initialLoad) {
+          if (!rsiBlockedByTrend && soundEnabled && !options?.initialLoad) {
             playAlertSound(
               'RSI_WMA',
               rsiLive.direction === 'CE',
@@ -2121,27 +2174,45 @@ export default function App() {
       }
 
       if (rsiLive.status === 'TRIGGERED') {
-        const rsiSignalKey = `RSI|${rsiLive.signalTime}|${rsiLive.direction}`;
-        if (rsiSignalKey !== lastRsiSignalKeyRef.current) {
-          lastRsiSignalKeyRef.current = rsiSignalKey;
-          pushFeedItem({
-            id: rsiSignalKey,
-            source: 'RSI(4)/WMA(21)',
-            kind: 'entry',
-            direction: rsiLive.direction,
-            timestamp: rsiLive.signalTime,
-            title: `RSI/WMA (1h) ENTRY · BUY ${rsiCon.displayName}`,
-            detail: rsiLive.reason,
-            strikeLabel: rsiCon.displayName,
-            tabTarget: 'rsi_wma',
-          });
-          if (soundEnabled && !options?.initialLoad) {
-            playAlertSound(
-              'RSI_WMA',
-              rsiLive.direction === 'CE',
-              'entry',
-              voiceEnabled ? `RSI WMA 1 hour entry ${rsiLive.direction}` : undefined
-            );
+        if (rsiBlockedByTrend) {
+          const rsiBlockedKey = `RSI-BLOCKED|${rsiLive.signalTime}|${rsiLive.direction}|${liveRegime.regime}`;
+          if (rsiBlockedKey !== lastRsiBlockedKeyRef.current) {
+            lastRsiBlockedKeyRef.current = rsiBlockedKey;
+            pushFeedItem({
+              id: rsiBlockedKey,
+              source: 'RSI(4)/WMA(21)',
+              kind: 'armed',
+              direction: rsiLive.direction,
+              timestamp: rsiLive.signalTime,
+              title: `RSI/WMA (1h) ENTRY BLOCKED · Trend Not Matching`,
+              detail: `${rsiTrendCheck.reason} · ${rsiLive.reason}`,
+              strikeLabel: rsiCon.displayName,
+              tabTarget: 'rsi_wma',
+            });
+          }
+        } else {
+          const rsiSignalKey = `RSI|${rsiLive.signalTime}|${rsiLive.direction}`;
+          if (rsiSignalKey !== lastRsiSignalKeyRef.current) {
+            lastRsiSignalKeyRef.current = rsiSignalKey;
+            pushFeedItem({
+              id: rsiSignalKey,
+              source: 'RSI(4)/WMA(21)',
+              kind: 'entry',
+              direction: rsiLive.direction,
+              timestamp: rsiLive.signalTime,
+              title: `RSI/WMA (1h) ENTRY · BUY ${rsiCon.displayName}`,
+              detail: rsiLive.reason,
+              strikeLabel: rsiCon.displayName,
+              tabTarget: 'rsi_wma',
+            });
+            if (soundEnabled && !options?.initialLoad) {
+              playAlertSound(
+                'RSI_WMA',
+                rsiLive.direction === 'CE',
+                'entry',
+                voiceEnabled ? `RSI WMA 1 hour entry ${rsiLive.direction}` : undefined
+              );
+            }
           }
         }
       }
@@ -2621,6 +2692,9 @@ export default function App() {
     lastKcArmedKeyRef.current = '';
     lastRsiArmedKeyRef.current = '';
     lastBtstArmedKeyRef.current = '';
+    lastEmaBlockedKeyRef.current = '';
+    lastKcBlockedKeyRef.current = '';
+    lastRsiBlockedKeyRef.current = '';
     lastTrendRegimeRef.current = '';
     lastTrendTransitionIdRef.current = '';
     void handleSyncLiveMarket(config.expiryWeekOffset);
@@ -3366,13 +3440,13 @@ export default function App() {
 
               {activeTab === 'screener' ? (
                 (() => {
+                  const emaTrendCheck = checkTrendAlignment(
+                    spotRegime.regime,
+                    emaVerdict.direction
+                  );
                   const emaBlockedByRegime =
                     regimeGateEnabled &&
-                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' ||
-                      (emaVerdict.status === 'BUY_CE' &&
-                        spotRegime.regime !== 'TRENDING_BULLISH') ||
-                      (emaVerdict.status === 'BUY_PE' &&
-                        spotRegime.regime !== 'TRENDING_BEARISH'));
+                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' || !emaTrendCheck.allowed);
 
                   return (
                     <div
@@ -3404,7 +3478,7 @@ export default function App() {
                           }`}
                         >
                           {emaBlockedByRegime
-                            ? 'BLOCKED · SIDEWAYS / MISMATCH'
+                            ? 'ENTRY BLOCKED · TREND NOT MATCHING'
                             : emaVerdict.status === 'BUY_CE'
                               ? `BUY ${atmContract.strike} CE`
                               : emaVerdict.status === 'BUY_PE'
@@ -3434,7 +3508,10 @@ export default function App() {
                         <CopyStrikeButton copyText={atmContract.displayName} />
                       </div>
                       <p className="text-[11px] text-slate-600 truncate mt-1">
-                        {emaVerdict.signalTime} · {emaBlockedByRegime ? spotRegime.reasonSummary : emaVerdict.reason}
+                        {emaVerdict.signalTime} ·{' '}
+                        {emaBlockedByRegime
+                          ? `${emaTrendCheck.reason} · ${spotRegime.reasonSummary}`
+                          : emaVerdict.reason}
                       </p>
                       <p className="text-[11px] font-medium text-slate-700 mt-1">
                         Intraday moving-average and dual SuperTrend trend-following scanner for NIFTY ATM options.
@@ -3443,119 +3520,161 @@ export default function App() {
                   );
                 })()
               ) : activeTab === 'keltner' ? (
-                <div
-                  className={`rounded-lg border p-3 text-left ${
-                    kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
-                      ? 'bg-emerald-50/70 border-emerald-300'
-                      : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
-                        ? 'bg-red-50/70 border-red-300'
-                        : kcScan.status === 'ARMED'
-                          ? 'bg-blue-50/70 border-blue-300'
-                          : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Selected Scanner · Keltner ({config.kcPeriod},{config.kcMult}) + Volume
-                    </span>
-                    <span
-                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
-                        kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
-                          ? 'bg-emerald-700 text-white'
-                          : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
-                            ? 'bg-red-700 text-white'
-                            : kcScan.status === 'ARMED'
-                              ? 'bg-blue-700 text-white'
-                              : 'bg-slate-200 text-slate-700'
+                (() => {
+                  const kcTrendCheck = checkTrendAlignment(
+                    spotRegime.regime,
+                    kcScan.direction
+                  );
+                  const kcBlockedByRegime =
+                    regimeGateEnabled &&
+                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' ||
+                      (kcScan.status !== 'WAIT' && !kcTrendCheck.allowed));
+                  return (
+                    <div
+                      className={`rounded-lg border p-3 text-left ${
+                        kcBlockedByRegime
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
+                              ? 'bg-red-50/70 border-red-300'
+                              : kcScan.status === 'ARMED'
+                                ? 'bg-blue-50/70 border-blue-300'
+                                : 'bg-slate-50 border-slate-200'
                       }`}
                     >
-                      {kcScan.status === 'TRIGGERED'
-                        ? `BUY ${kcContract.strike} ${kcScan.direction}`
-                        : kcScan.status === 'ARMED'
-                          ? `ARMED ${kcContract.strike} ${kcScan.direction}`
-                          : 'WAIT · INSIDE KC'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
-                      {kcContract.displayName} · LTP ₹{kcContract.estimatedPremium.toFixed(2)} · Cap ₹
-                      {kcContract.capitalRequired.toLocaleString('en-IN')} · SL(KC Mid){' '}
-                      ₹{kcVerdictRisk.optionSlValue.toFixed(2)} (
-                      {formatSignedPct(
-                        calcCapitalPct(kcVerdictRisk.optionSlValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
-                      )}
-                      ) · 1:2 Tgt ₹{kcVerdictRisk.optionTargetValue.toFixed(2)} (
-                      {formatSignedPct(
-                        calcCapitalPct(kcVerdictRisk.optionTargetValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
-                      )}
-                      )
-                    </p>
-                    <CopyStrikeButton copyText={kcContract.displayName} />
-                  </div>
-                  <p className="text-[11px] text-slate-600 truncate mt-1">
-                    {kcScan.signalTime} · {kcScan.reason}
-                  </p>
-                  <p className="text-[11px] font-medium text-slate-700 mt-1">
-                    Intraday volatility-channel breakout scanner with volume confirmation for NIFTY ATM options.
-                  </p>
-                </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                          Selected Scanner · Keltner ({config.kcPeriod},{config.kcMult}) + Volume
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                            kcBlockedByRegime
+                              ? 'bg-amber-700 text-white'
+                              : kcScan.status === 'TRIGGERED' && kcScan.direction === 'CE'
+                                ? 'bg-emerald-700 text-white'
+                                : kcScan.status === 'TRIGGERED' && kcScan.direction === 'PE'
+                                  ? 'bg-red-700 text-white'
+                                  : kcScan.status === 'ARMED'
+                                    ? 'bg-blue-700 text-white'
+                                    : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {kcBlockedByRegime
+                            ? 'ENTRY BLOCKED · TREND NOT MATCHING'
+                            : kcScan.status === 'TRIGGERED'
+                              ? `BUY ${kcContract.strike} ${kcScan.direction}`
+                              : kcScan.status === 'ARMED'
+                                ? `ARMED ${kcContract.strike} ${kcScan.direction}`
+                                : 'WAIT · INSIDE KC'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                          {kcContract.displayName} · LTP ₹{kcContract.estimatedPremium.toFixed(2)} · Cap ₹
+                          {kcContract.capitalRequired.toLocaleString('en-IN')} · SL(KC Mid){' '}
+                          ₹{kcVerdictRisk.optionSlValue.toFixed(2)} (
+                          {formatSignedPct(
+                            calcCapitalPct(kcVerdictRisk.optionSlValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
+                          )}
+                          ) · 1:2 Tgt ₹{kcVerdictRisk.optionTargetValue.toFixed(2)} (
+                          {formatSignedPct(
+                            calcCapitalPct(kcVerdictRisk.optionTargetValue - kcContract.estimatedPremium, kcContract.estimatedPremium)
+                          )}
+                          )
+                        </p>
+                        <CopyStrikeButton copyText={kcContract.displayName} />
+                      </div>
+                      <p className="text-[11px] text-slate-600 truncate mt-1">
+                        {kcScan.signalTime} ·{' '}
+                        {kcBlockedByRegime
+                          ? `${kcTrendCheck.reason} · ${spotRegime.reasonSummary}`
+                          : kcScan.reason}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-700 mt-1">
+                        Intraday volatility-channel breakout scanner with volume confirmation for NIFTY ATM options.
+                      </p>
+                    </div>
+                  );
+                })()
               ) : activeTab === 'rsi_wma' ? (
-                <div
-                  className={`rounded-lg border p-3 text-left ${
-                    rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
-                      ? 'bg-emerald-50/70 border-emerald-300'
-                      : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
-                        ? 'bg-red-50/70 border-red-300'
-                        : rsiScan.status === 'ARMED'
-                          ? 'bg-blue-50/70 border-blue-300'
-                          : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Selected Scanner · RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator (1h)
-                    </span>
-                    <span
-                      className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
-                        rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
-                          ? 'bg-emerald-700 text-white'
-                          : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
-                            ? 'bg-red-700 text-white'
-                            : rsiScan.status === 'ARMED'
-                              ? 'bg-blue-700 text-white'
-                              : 'bg-slate-200 text-slate-700'
+                (() => {
+                  const rsiTrendCheck = checkTrendAlignment(
+                    spotRegime.regime,
+                    rsiScan.direction
+                  );
+                  const rsiBlockedByRegime =
+                    regimeGateEnabled &&
+                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' ||
+                      (rsiScan.status !== 'WAIT' && !rsiTrendCheck.allowed));
+                  return (
+                    <div
+                      className={`rounded-lg border p-3 text-left ${
+                        rsiBlockedByRegime
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
+                            ? 'bg-emerald-50/70 border-emerald-300'
+                            : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
+                              ? 'bg-red-50/70 border-red-300'
+                              : rsiScan.status === 'ARMED'
+                                ? 'bg-blue-50/70 border-blue-300'
+                                : 'bg-slate-50 border-slate-200'
                       }`}
                     >
-                      {rsiScan.status === 'TRIGGERED'
-                        ? `BUY ${rsiContract.strike} ${rsiScan.direction}`
-                        : rsiScan.status === 'ARMED'
-                          ? `ARMED ${rsiContract.strike} ${rsiScan.direction}`
-                          : 'WAIT · NO CROSS'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                    <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
-                      {rsiContract.displayName} · Live Chain LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
-                      {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
-                      {rsiVerdictRisk.optionSlValue.toFixed(2)} (
-                      {formatSignedPct(
-                        calcCapitalPct(rsiVerdictRisk.optionSlValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
-                      )}
-                      ) · 1:3 Tgt ₹{rsiVerdictRisk.optionTargetValue.toFixed(2)} (
-                      {formatSignedPct(
-                        calcCapitalPct(rsiVerdictRisk.optionTargetValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
-                      )}
-                      )
-                    </p>
-                    <CopyStrikeButton copyText={rsiContract.displayName} />
-                  </div>
-                  <p className="text-[11px] text-slate-600 truncate mt-1">
-                    {rsiScan.signalTime} · {rsiScan.reason}
-                  </p>
-                  <p className="text-[11px] font-medium text-slate-700 mt-1">
-                    1-hour momentum oscillator scanner tracking NIFTY ATM option swings.
-                  </p>
-                </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                          Selected Scanner · RSI({config.rsiPeriod}) + WMA({config.rsiWmaPeriod}) Oscillator (1h)
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 text-xs font-mono font-bold rounded ${
+                            rsiBlockedByRegime
+                              ? 'bg-amber-700 text-white'
+                              : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'CE'
+                                ? 'bg-emerald-700 text-white'
+                                : rsiScan.status === 'TRIGGERED' && rsiScan.direction === 'PE'
+                                  ? 'bg-red-700 text-white'
+                                  : rsiScan.status === 'ARMED'
+                                    ? 'bg-blue-700 text-white'
+                                    : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {rsiBlockedByRegime
+                            ? 'ENTRY BLOCKED · TREND NOT MATCHING'
+                            : rsiScan.status === 'TRIGGERED'
+                              ? `BUY ${rsiContract.strike} ${rsiScan.direction}`
+                              : rsiScan.status === 'ARMED'
+                                ? `ARMED ${rsiContract.strike} ${rsiScan.direction}`
+                                : 'WAIT · NO CROSS'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <p className="text-xs font-mono tabular-nums text-slate-800 font-semibold">
+                          {rsiContract.displayName} · Live Chain LTP ₹{rsiContract.estimatedPremium.toFixed(2)} · Cap ₹
+                          {rsiContract.capitalRequired.toLocaleString('en-IN')} · SL ₹
+                          {rsiVerdictRisk.optionSlValue.toFixed(2)} (
+                          {formatSignedPct(
+                            calcCapitalPct(rsiVerdictRisk.optionSlValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
+                          )}
+                          ) · 1:3 Tgt ₹{rsiVerdictRisk.optionTargetValue.toFixed(2)} (
+                          {formatSignedPct(
+                            calcCapitalPct(rsiVerdictRisk.optionTargetValue - rsiContract.estimatedPremium, rsiContract.estimatedPremium)
+                          )}
+                          )
+                        </p>
+                        <CopyStrikeButton copyText={rsiContract.displayName} />
+                      </div>
+                      <p className="text-[11px] text-slate-600 truncate mt-1">
+                        {rsiScan.signalTime} ·{' '}
+                        {rsiBlockedByRegime
+                          ? `${rsiTrendCheck.reason} · ${spotRegime.reasonSummary}`
+                          : rsiScan.reason}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-700 mt-1">
+                        1-hour spot armed candle → ATM+{RSI_STRIKE_OFFSET} CE / ATM-{RSI_STRIKE_OFFSET} PE Option VWAP (±₹2) touch entry [spot ignored].
+                      </p>
+                    </div>
+                  );
+                })()
               ) : (
                 <div
                   className={`rounded-lg border p-3 text-left ${
@@ -3618,34 +3737,45 @@ export default function App() {
               {armedAlert && (
                 <div
                   className={`rounded-lg border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                    armedAlert.scannerName === 'BTST (3:15 PM)' &&
-                    armedAlert.status === 'TRIGGERED'
-                      ? armedAlert.direction === 'CE'
-                        ? 'border-emerald-400 bg-emerald-50'
-                        : 'border-red-400 bg-red-50'
-                      : 'border-blue-300 bg-blue-50'
+                    armedAlert.blockedReason
+                      ? 'border-amber-400 bg-amber-50'
+                      : armedAlert.scannerName === 'BTST (3:15 PM)' &&
+                          armedAlert.status === 'TRIGGERED'
+                        ? armedAlert.direction === 'CE'
+                          ? 'border-emerald-400 bg-emerald-50'
+                          : 'border-red-400 bg-red-50'
+                        : 'border-blue-300 bg-blue-50'
                   }`}
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <BellRing
                       className={`w-4 h-4 shrink-0 animate-pulse ${
-                        armedAlert.scannerName === 'BTST (3:15 PM)' &&
-                        armedAlert.status === 'TRIGGERED'
-                          ? armedAlert.direction === 'CE'
-                            ? 'text-emerald-700'
-                            : 'text-red-700'
-                          : 'text-blue-700'
+                        armedAlert.blockedReason
+                          ? 'text-amber-700'
+                          : armedAlert.scannerName === 'BTST (3:15 PM)' &&
+                              armedAlert.status === 'TRIGGERED'
+                            ? armedAlert.direction === 'CE'
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                            : 'text-blue-700'
                       }`}
                     />
                     <span className="font-bold text-slate-950">
-                      {armedAlert.scannerName === 'BTST (3:15 PM)'
-                        ? armedAlert.status === 'TRIGGERED'
-                          ? `BTST 3:20 PM (5m) ALERT FORMED (${armedAlert.candleTime}):`
-                          : `BTST 3:20 PM (5m) PRE-ALERT (${armedAlert.candleTime}):`
-                        : `ARMED CANDLE ALERT (${armedAlert.scannerName} · ${armedAlert.candleTime}):`}
+                      {armedAlert.blockedReason
+                        ? `ENTRY BLOCKED — TREND NOT MATCHING (${armedAlert.scannerName} · ${armedAlert.candleTime}):`
+                        : armedAlert.scannerName === 'BTST (3:15 PM)'
+                          ? armedAlert.status === 'TRIGGERED'
+                            ? `BTST 3:20 PM (5m) ALERT FORMED (${armedAlert.candleTime}):`
+                            : `BTST 3:20 PM (5m) PRE-ALERT (${armedAlert.candleTime}):`
+                          : `ARMED CANDLE ALERT (${armedAlert.scannerName} · ${armedAlert.candleTime}):`}
                     </span>
                     <span className="text-slate-900">
-                      {armedAlert.scannerName === 'BTST (3:15 PM)' ? (
+                      {armedAlert.blockedReason ? (
+                        <>
+                          {armedAlert.blockedReason} · Watching{' '}
+                          <strong>{armedAlert.strikeLabel}</strong>
+                        </>
+                      ) : armedAlert.scannerName === 'BTST (3:15 PM)' ? (
                         <>
                           RSI({config.rsiPeriod}){' '}
                           {armedAlert.rsiValue !== undefined
@@ -3653,6 +3783,10 @@ export default function App() {
                             : ''}{' '}
                           {armedAlert.direction === 'CE' ? '> 70 (ATM CE)' : '< 30 (ATM PE)'} — place{' '}
                           <strong>{armedAlert.strikeLabel}</strong> after 3:20 PM (5m) without waiting for H/L break
+                        </>
+                      ) : armedAlert.scannerName === 'RSI(4)/WMA(21)' ? (
+                        <>
+                          Watch <strong>{armedAlert.strikeLabel}</strong> for Option VWAP touch (±₹2) [spot breakout ignored]
                         </>
                       ) : (
                         <>
@@ -4310,21 +4444,37 @@ export default function App() {
                     Intraday moving-average and SuperTrend trend-following scanner for NIFTY ATM options.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    triggerAlertOrder(
-                      latestBar.close,
-                      latestBar.time,
-                      activeSide,
-                      latestBar.triggerReason
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <BellRing className="w-3.5 h-3.5" />
-                  <span>Fire Alert</span>
-                </button>
+                {(() => {
+                  const emaFireCheck = checkTrendAlignment(spotRegime.regime, activeSide);
+                  const emaFireBlocked =
+                    regimeGateEnabled &&
+                    (spotRegime.regime === 'SIDEWAYS_NO_TRADE' || !emaFireCheck.allowed);
+                  return (
+                    <button
+                      type="button"
+                      disabled={emaFireBlocked}
+                      onClick={() => {
+                        if (emaFireBlocked) return;
+                        triggerAlertOrder(
+                          latestBar.close,
+                          latestBar.time,
+                          activeSide,
+                          latestBar.triggerReason
+                        );
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                        emaFireBlocked
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300 cursor-not-allowed'
+                          : 'text-white bg-slate-900 hover:bg-slate-800 cursor-pointer'
+                      }`}
+                    >
+                      <BellRing className="w-3.5 h-3.5" />
+                      <span>
+                        {emaFireBlocked ? 'Entry Blocked (Trend Mismatch)' : 'Fire Alert'}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
             </>
           )}
@@ -4338,6 +4488,8 @@ export default function App() {
               liveExpiryByWeek={liveExpiryByWeek}
               liveFeedActive={liveFeedActive}
               syncingLive={syncingLive}
+              spotRegime={spotRegime}
+              regimeGateEnabled={regimeGateEnabled}
               onSyncLiveMarket={(weekOffsetOverride) => {
                 void handleSyncLiveMarket(weekOffsetOverride);
               }}
@@ -4401,6 +4553,9 @@ export default function App() {
               liveOptionCandlesBySymbol={liveOptionCandlesBySymbol}
               liveFeedActive={liveFeedActive}
               syncingLive={syncingLive}
+              spotRegime={spotRegime}
+              spotRegimeBars={computedBars}
+              regimeGateEnabled={regimeGateEnabled}
               fyersStatus={fyersStatus}
               onRefreshFyersStatus={() => {
                 void refreshFyersStatus();
