@@ -861,6 +861,14 @@ export const RsiWmaScannerView: React.FC<RsiWmaScannerViewProps> = ({
           optionSl: rsiRisk.optionSlValue,
           optionTarget: rsiRisk.optionTargetValue,
           spotSl: scan.spotSl,
+          atmTag,
+          optVwap: latestOptVwap,
+          optVwapDiff,
+          isOptionLiveNearVwap,
+          blockedReason:
+            blockedByTrend && spotRegime
+              ? `${rsiTrendCheck.reason} (${spotRegime.regime.replace(/_/g, ' ')})`
+              : undefined,
         }}
         onSyncToJournal={
           onSyncTodayToJournal ? () => onSyncTodayToJournal(todayTrades) : undefined

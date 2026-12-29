@@ -3805,16 +3805,69 @@ function extractMonthLabel(timeStr: string): string {
   return parts[0] || 'Current';
 }
 
+export interface BacktestLiveOverrides {
+  liveChain?: Record<
+    number,
+    {
+      ceLtp: number | null;
+      peLtp: number | null;
+      ceSymbol?: string | null;
+      peSymbol?: string | null;
+    }
+  >;
+  liveExpiryIso?: string | null;
+  realOptionCandlesBySymbol?: Record<string, Candle[]>;
+  liveDayKey?: string | null;
+}
+
+function estimateHistoricalBarDteDays(timeStr: string, expiryWeekOffset = 0): number {
+  const m = timeStr
+    .trim()
+    .match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2,4})\s+(\d{1,2}):(\d{2})/);
+  if (!m) return 3;
+  const day = Number(m[1]);
+  const monthIdx = [
+    'jan', 'feb', 'mar', 'apr', 'may', 'jun',
+    'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+  ].indexOf(m[2].toLowerCase());
+  if (monthIdx < 0) return 3;
+  const rawYr = Number(m[3]);
+  const year = rawYr < 100 ? 2000 + rawYr : rawYr;
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const utc = new Date(Date.UTC(year, monthIdx, day));
+  const weekday = utc.getUTCDay(); // 0=Sun..6=Sat
+  // NSE NIFTY 50 weekly expiry is Tuesday (weekday === 2)
+  let daysAhead = (2 - weekday + 7) % 7;
+  if (daysAhead === 0 && (hour > 15 || (hour === 15 && minute >= 30))) {
+    daysAhead = 7;
+  }
+  const totalDaysAhead = daysAhead + Math.max(0, expiryWeekOffset) * 7;
+  const nowMs = Date.UTC(year, monthIdx, day, hour, minute);
+  const expMs = Date.UTC(year, monthIdx, day + totalDaysAhead, 15, 30);
+  const hoursLeft = Math.max(1.5, (expMs - nowMs) / 3600000);
+  return Number((hoursLeft / 24).toFixed(2));
+}
+
 function runSingleScannerSixMonth(
   scannerName: ScannerBacktestName,
   allBars: ComputedBar[],
   cfg: StrategyConfig,
   regimeLabels: SpotRegimeLabel[],
-  applyRegimeGate: boolean
+  applyRegimeGate: boolean,
+  liveOverrides?: BacktestLiveOverrides
 ): ScannerSixMonthReport {
   const trades: BacktestTrade[] = [];
   const warmup = Math.min(60, Math.floor(allBars.length * 0.1));
   const qty = cfg.lotSize * cfg.lots;
+  const lastAllBar = allBars[allBars.length - 1];
+  const latestSpotAll = lastAllBar?.close ?? 0;
+  const liveDayKey =
+    liveOverrides?.liveDayKey ??
+    (liveOverrides?.liveChain && lastAllBar ? splitBarTime(lastAllBar.time).dayKey : null);
+  const liveExpiryDte = liveOverrides?.liveExpiryIso
+    ? getWeeklyExpiryInfo(cfg.expiryWeekOffset, new Date(), liveOverrides.liveExpiryIso).dteDays
+    : null;
 
   interface OpenPos {
     tradeNo: number;
@@ -3856,13 +3909,103 @@ function runSingleScannerSixMonth(
   } | null = null;
   let currentDayStartIdx = 0;
 
+  const resolveBarOptOhlc = (barIdx: number, strike: number, dir: 'CE' | 'PE') => {
+    const bk = allBars[barIdx];
+    const isCe = dir === 'CE';
+    const bDayKey = splitBarTime(bk.time).dayKey;
+    const isLiveDay = Boolean(liveDayKey && bDayKey === liveDayKey);
+
+    if (isLiveDay) {
+      const q = liveOverrides?.liveChain?.[strike];
+      const sym = isCe ? q?.ceSymbol : q?.peSymbol;
+      const liveLtp = isCe ? q?.ceLtp ?? null : q?.peLtp ?? null;
+      const realRows = sym ? liveOverrides?.realOptionCandlesBySymbol?.[sym] : undefined;
+      if (realRows && realRows.length > 0) {
+        const bucket =
+          typeof bk.ts === 'number' && Number.isFinite(bk.ts)
+            ? Math.floor(bk.ts / 900) * 900
+            : null;
+        const rc =
+          realRows.find((r) => r.time === bk.time) ??
+          (bucket !== null
+            ? realRows.find(
+                (r) =>
+                  typeof r.ts === 'number' &&
+                  Number.isFinite(r.ts) &&
+                  Math.floor(r.ts / 900) * 900 === bucket
+              )
+            : undefined);
+        if (rc) {
+          let open = Number(rc.open.toFixed(2));
+          let high = Number(rc.high.toFixed(2));
+          let low = Number(rc.low.toFixed(2));
+          let close = Number(rc.close.toFixed(2));
+          if (barIdx === allBars.length - 1 && liveLtp && liveLtp > 0) {
+            close = Number(liveLtp.toFixed(2));
+            high = Number(Math.max(high, close).toFixed(2));
+            low = Number(Math.min(low, close).toFixed(2));
+          }
+          const vol =
+            typeof rc.volume === 'number' && rc.volume > 0
+              ? rc.volume
+              : Math.max(0, bk.volume ?? 0);
+          return { open, high, low, close, volume: vol };
+        }
+      }
+      if (liveLtp && liveLtp > 0) {
+        const mapLive = (spotVal: number) => {
+          const diff = isCe ? spotVal - latestSpotAll : latestSpotAll - spotVal;
+          return Number(Math.max(1, liveLtp + diff * cfg.optionDelta).toFixed(2));
+        };
+        const open = mapLive(bk.open);
+        const close = mapLive(bk.close);
+        const pHigh = mapLive(isCe ? bk.high : bk.low);
+        const pLow = mapLive(isCe ? bk.low : bk.high);
+        return {
+          open,
+          high: Number(Math.max(open, close, pHigh, pLow).toFixed(2)),
+          low: Number(Math.min(open, close, pHigh, pLow).toFixed(2)),
+          close,
+          volume: Math.max(0, bk.volume ?? 0),
+        };
+      }
+    }
+
+    const dteDays =
+      isLiveDay && liveExpiryDte !== null
+        ? liveExpiryDte
+        : estimateHistoricalBarDteDays(bk.time, cfg.expiryWeekOffset);
+    const open = estimateOptionPremium(bk.open, strike, dir, dteDays, cfg.impliedVolatility);
+    const close = estimateOptionPremium(bk.close, strike, dir, dteDays, cfg.impliedVolatility);
+    const pHigh = estimateOptionPremium(
+      isCe ? bk.high : bk.low,
+      strike,
+      dir,
+      dteDays,
+      cfg.impliedVolatility
+    );
+    const pLow = estimateOptionPremium(
+      isCe ? bk.low : bk.high,
+      strike,
+      dir,
+      dteDays,
+      cfg.impliedVolatility
+    );
+    return {
+      open,
+      high: Number(Math.max(open, close, pHigh, pLow).toFixed(2)),
+      low: Number(Math.min(open, close, pHigh, pLow).toFixed(2)),
+      close,
+      volume: Math.max(0, bk.volume ?? 0),
+    };
+  };
+
   const evalRsiOptionBarWithVwap = (
     strike: number,
     dir: 'CE' | 'PE',
     fromIdx: number,
     toIdx: number
   ) => {
-    const isCe = dir === 'CE';
     let cumPV = 0;
     let cumVol = 0;
     let tpSum = 0;
@@ -3870,33 +4013,15 @@ function runSingleScannerSixMonth(
     let lastBar = { open: 1, high: 1, low: 1, close: 1, vwap: 1 };
 
     for (let k = fromIdx; k <= toIdx; k++) {
-      const bk = allBars[k];
-      const open = estimateOptionPremium(bk.open, strike, dir, 3, cfg.impliedVolatility);
-      const close = estimateOptionPremium(bk.close, strike, dir, 3, cfg.impliedVolatility);
-      const pHigh = estimateOptionPremium(
-        isCe ? bk.high : bk.low,
-        strike,
-        dir,
-        3,
-        cfg.impliedVolatility
-      );
-      const pLow = estimateOptionPremium(
-        isCe ? bk.low : bk.high,
-        strike,
-        dir,
-        3,
-        cfg.impliedVolatility
-      );
-      const high = Number(Math.max(open, close, pHigh, pLow).toFixed(2));
-      const low = Number(Math.min(open, close, pHigh, pLow).toFixed(2));
-      const tp = (high + low + close) / 3;
-      const vol = Number.isFinite(bk.volume) && bk.volume > 0 ? bk.volume : 0;
+      const ob = resolveBarOptOhlc(k, strike, dir);
+      const tp = (ob.high + ob.low + ob.close) / 3;
+      const vol = Number.isFinite(ob.volume) && ob.volume > 0 ? ob.volume : 0;
       cumPV += tp * vol;
       cumVol += vol;
       tpSum += tp;
       count += 1;
       const vwap = Number((cumVol > 0 ? cumPV / cumVol : tpSum / Math.max(1, count)).toFixed(2));
-      lastBar = { open, high, low, close, vwap };
+      lastBar = { open: ob.open, high: ob.high, low: ob.low, close: ob.close, vwap };
     }
 
     return lastBar;
@@ -3949,13 +4074,7 @@ function runSingleScannerSixMonth(
       const prevBar = allBars[i - 1];
       for (const pos of openPositions) {
         const optExit = isRsiScanner
-          ? estimateOptionPremium(
-              prevBar.close,
-              pos.atmStrike,
-              pos.direction,
-              3,
-              cfg.impliedVolatility
-            )
+          ? resolveBarOptOhlc(i - 1, pos.atmStrike, pos.direction).close
           : mapOpt(prevBar.close, pos.entrySpot, pos.optionEntry, pos.direction);
         const pnlPts = Number((optExit - pos.optionEntry).toFixed(2));
         trades.push({
@@ -4058,36 +4177,10 @@ function runSingleScannerSixMonth(
         }
       } else {
         if (isRsiScanner) {
-          const optOpen = estimateOptionPremium(
-            b.open,
-            pos.atmStrike,
-            pos.direction,
-            3,
-            cfg.impliedVolatility
-          );
-          optClose = estimateOptionPremium(
-            b.close,
-            pos.atmStrike,
-            pos.direction,
-            3,
-            cfg.impliedVolatility
-          );
-          const pHigh = estimateOptionPremium(
-            isCe ? b.high : b.low,
-            pos.atmStrike,
-            pos.direction,
-            3,
-            cfg.impliedVolatility
-          );
-          const pLow = estimateOptionPremium(
-            isCe ? b.low : b.high,
-            pos.atmStrike,
-            pos.direction,
-            3,
-            cfg.impliedVolatility
-          );
-          optHigh = Number(Math.max(optOpen, optClose, pHigh, pLow).toFixed(2));
-          optLow = Number(Math.min(optOpen, optClose, pHigh, pLow).toFixed(2));
+          const ob = resolveBarOptOhlc(i, pos.atmStrike, pos.direction);
+          optHigh = ob.high;
+          optLow = ob.low;
+          optClose = ob.close;
         } else {
           optHigh = mapOpt(isCe ? b.high : b.low, pos.entrySpot, pos.optionEntry, pos.direction);
           optLow = mapOpt(isCe ? b.low : b.high, pos.entrySpot, pos.optionEntry, pos.direction);
@@ -4357,9 +4450,26 @@ function runSingleScannerSixMonth(
       (direction === 'CE'
         ? atm + effectiveOffset * cfg.strikeStep
         : atm - effectiveOffset * cfg.strikeStep);
+    const barDte =
+      liveDayKey && dayKey === liveDayKey && liveExpiryDte !== null
+        ? liveExpiryDte
+        : estimateHistoricalBarDteDays(b.time, cfg.expiryWeekOffset);
+    const liveStrikeQuote =
+      liveDayKey && dayKey === liveDayKey ? liveOverrides?.liveChain?.[strike] : undefined;
+    const liveStrikeLtp =
+      direction === 'CE' ? liveStrikeQuote?.ceLtp ?? null : liveStrikeQuote?.peLtp ?? null;
     const estEntry =
       rsiLockedOptEntry ??
-      estimateOptionPremium(entrySpot, strike, direction, 3, cfg.impliedVolatility);
+      (liveStrikeLtp && liveStrikeLtp > 0
+        ? Number(
+            Math.max(
+              1,
+              liveStrikeLtp +
+                (direction === 'CE' ? entrySpot - latestSpotAll : latestSpotAll - entrySpot) *
+                  cfg.optionDelta
+            ).toFixed(2)
+          )
+        : estimateOptionPremium(entrySpot, strike, direction, barDte, cfg.impliedVolatility));
 
     let optSl: number;
     let optTgt: number;
@@ -4584,7 +4694,8 @@ export function runMultiScannerSixMonthBacktest(
   cfg: StrategyConfig,
   applyRegimeGate = true,
   btstCandles5m?: Candle[],
-  rsiCandles60m?: Candle[]
+  rsiCandles60m?: Candle[],
+  liveOverrides?: BacktestLiveOverrides
 ): MultiScannerBacktestSummary {
   const allBars = computeBars(candles, cfg);
   const regimeLabels = precomputeSpotRegimeLabels(allBars);
@@ -4598,12 +4709,45 @@ export function runMultiScannerSixMonthBacktest(
 
   const hasDedicated60m = Array.isArray(rsiCandles60m) && rsiCandles60m.length >= 80;
   const rsiBars = hasDedicated60m ? computeBars(rsiCandles60m, cfg) : allBars;
+  // Align RSI(4)/WMA(21) 1h bars to the 15m spot regime (matching the live screener MarketRegimeBanner)
   const rsiRegimes = hasDedicated60m
-    ? precomputeSpotRegimeLabels(rsiBars)
+    ? rsiBars.map((rb) => {
+        const exactIdx = allBars.findIndex((ab) => ab.time === rb.time);
+        if (exactIdx >= 0) return regimeLabels[exactIdx] ?? 'SIDEWAYS_NO_TRADE';
+        const rDay = splitBarTime(rb.time).dayKey;
+        const rHhmm = splitBarTime(rb.time).hhmm;
+        let matchIdx = -1;
+        for (let k = 0; k < allBars.length; k++) {
+          const p = splitBarTime(allBars[k].time);
+          if (p.dayKey === rDay && p.hhmm <= rHhmm) matchIdx = k;
+        }
+        return matchIdx >= 0
+          ? regimeLabels[matchIdx] ?? 'SIDEWAYS_NO_TRADE'
+          : 'SIDEWAYS_NO_TRADE';
+      })
     : regimeLabels;
 
   const fromDate = allBars[0]?.time.split(' ').slice(0, 3).join(' ') ?? '';
   const toDate = allBars[allBars.length - 1]?.time.split(' ').slice(0, 3).join(' ') ?? '';
+
+  const rsiOverrides: BacktestLiveOverrides | undefined = liveOverrides
+    ? (() => {
+        if (!hasDedicated60m || !liveOverrides.realOptionCandlesBySymbol) {
+          return liveOverrides;
+        }
+        const hourlyMap: Record<string, Candle[]> = {};
+        for (const [sym, rows] of Object.entries(liveOverrides.realOptionCandlesBySymbol)) {
+          if (Array.isArray(rows) && rows.length > 0) {
+            hourlyMap[sym] = aggregateCandlesTo1h(rows);
+          }
+        }
+        return { ...liveOverrides, realOptionCandlesBySymbol: hourlyMap };
+      })()
+    : undefined;
+
+  const btstOverrides: BacktestLiveOverrides | undefined = liveOverrides
+    ? { ...liveOverrides, realOptionCandlesBySymbol: undefined }
+    : undefined;
 
   return {
     fromDate,
@@ -4617,28 +4761,32 @@ export function runMultiScannerSixMonthBacktest(
         allBars,
         cfg,
         regimeLabels,
-        applyRegimeGate
+        applyRegimeGate,
+        liveOverrides
       ),
       'Keltner (50,1)': runSingleScannerSixMonth(
         'Keltner (50,1)',
         allBars,
         cfg,
         regimeLabels,
-        applyRegimeGate
+        applyRegimeGate,
+        liveOverrides
       ),
       'RSI(4)/WMA(21)': runSingleScannerSixMonth(
         'RSI(4)/WMA(21)',
         rsiBars,
         cfg,
         rsiRegimes,
-        applyRegimeGate
+        applyRegimeGate,
+        rsiOverrides
       ),
       'BTST (3:15 PM)': runSingleScannerSixMonth(
         'BTST (3:15 PM)',
         btstBars,
         cfg,
         btstRegimes,
-        false
+        false,
+        btstOverrides
       ),
     },
   };

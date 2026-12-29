@@ -67,6 +67,7 @@ import {
 } from './types/screener';
 import { generateConfigPy } from './utils/configGenerator';
 import {
+  aggregateCandlesTo1h,
   buildTodayTradesForScanner,
   calcCapitalPct,
   calculateKeltnerOptionRisk,
@@ -627,17 +628,79 @@ export default function App() {
     [computedBars, config, liveChainByWeek, liveExpiryByWeek, regimeGateEnabled]
   );
 
-  const multiBacktestSummary = useMemo(
-    () =>
-      runMultiScannerSixMonthBacktest(
-        sixMonthCandles,
-        config,
-        backtestApplyRegimeGate,
-        btstYearCandles5m,
-        sixMonthHourlyCandles
-      ),
-    [sixMonthCandles, config, backtestApplyRegimeGate, btstYearCandles5m, sixMonthHourlyCandles]
-  );
+  const hourlyOptionCandlesBySymbol = useMemo(() => {
+    const out: Record<string, Candle[]> = {};
+    for (const [sym, rows] of Object.entries(liveOptionCandlesBySymbol)) {
+      if (Array.isArray(rows) && rows.length > 0) {
+        out[sym] = aggregateCandlesTo1h(rows);
+      }
+    }
+    return out;
+  }, [liveOptionCandlesBySymbol]);
+
+  const multiBacktestSummary = useMemo(() => {
+    const mergeLiveCandles = (history: Candle[] | undefined, live: Candle[]): Candle[] | undefined => {
+      if (!history || history.length === 0) return history;
+      if (!live || live.length === 0) return history;
+      const byTime = new Map<string, Candle>();
+      const order: string[] = [];
+      for (const bar of history) {
+        if (!byTime.has(bar.time)) order.push(bar.time);
+        byTime.set(bar.time, bar);
+      }
+      for (const bar of live) {
+        if (!byTime.has(bar.time)) order.push(bar.time);
+        byTime.set(bar.time, {
+          time: bar.time,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+          ts: bar.ts,
+        });
+      }
+      const merged = order.map((k) => byTime.get(k)!);
+      const hasTs = merged.every((c) => typeof c.ts === 'number' && Number.isFinite(c.ts));
+      return hasTs ? merged.sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0)) : merged;
+    };
+
+    const merged15m = mergeLiveCandles(sixMonthCandles, computedBars) ?? sixMonthCandles;
+    const merged60m = mergeLiveCandles(sixMonthHourlyCandles, computedBars60m);
+    const merged5m = mergeLiveCandles(btstYearCandles5m, computedBars5m);
+    const latestLiveTime =
+      computedBars60m[computedBars60m.length - 1]?.time ??
+      computedBars[computedBars.length - 1]?.time ??
+      '';
+    const timeParts = latestLiveTime.trim().split(/\s+/);
+    const liveDayKey = timeParts.length > 1 ? timeParts.slice(0, -1).join(' ') : null;
+
+    return runMultiScannerSixMonthBacktest(
+      merged15m,
+      config,
+      backtestApplyRegimeGate,
+      merged5m,
+      merged60m,
+      {
+        liveChain: liveChainByWeek[config.expiryWeekOffset],
+        liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
+        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
+        liveDayKey,
+      }
+    );
+  }, [
+    sixMonthCandles,
+    sixMonthHourlyCandles,
+    btstYearCandles5m,
+    computedBars,
+    computedBars60m,
+    computedBars5m,
+    config,
+    backtestApplyRegimeGate,
+    liveChainByWeek,
+    liveExpiryByWeek,
+    liveOptionCandlesBySymbol,
+  ]);
 
   const fetchBtstYearBacktest = async () => {
     setBtstYearMeta((prev) => ({ ...prev, loading: true, error: null }));
@@ -1684,20 +1747,28 @@ export default function App() {
       setJournal((prev) => prev.map(updateOpenOrder));
 
       // Fetch real option OHLC for all intraday RSI(4)/WMA(21) (1h) trade strikes & active RSI setup if not yet cached
+      const mergedHourlyOptionCandles: Record<string, Candle[]> = {};
+      for (const [sym, rows] of Object.entries(mergedOptionCandles)) {
+        if (Array.isArray(rows) && rows.length > 0) {
+          mergedHourlyOptionCandles[sym] = aggregateCandlesTo1h(rows);
+        }
+      }
       const rsiDayTradesPreview = buildTodayTradesForScanner({
         scannerName: 'RSI(4)/WMA(21)',
         bars: liveComputed60m,
         cfg: config,
         liveChain: nextChains[expIdx],
         liveExpiryIso: nextExpiries[expIdx],
-        realOptionCandlesBySymbol: mergedOptionCandles,
+        realOptionCandlesBySymbol: mergedHourlyOptionCandles,
+        regimeGateEnabled,
+        spotRegimeBars: liveComputed,
       });
       const rsiAtmNow =
         Math.round(rsiLive.entrySpot / config.strikeStep) * config.strikeStep;
       const rsiStrikeNow =
         rsiLive.direction === 'CE'
-          ? rsiAtmNow + config.strikeOffset * config.strikeStep
-          : rsiAtmNow - config.strikeOffset * config.strikeStep;
+          ? rsiAtmNow + RSI_STRIKE_OFFSET * config.strikeStep
+          : rsiAtmNow - RSI_STRIKE_OFFSET * config.strikeStep;
       const rsiQuoteNow = nextChains[expIdx]?.[rsiStrikeNow];
       const rsiActiveSym =
         rsiLive.direction === 'CE'
@@ -1758,6 +1829,12 @@ export default function App() {
           'Keltner (50,1)',
           'EMA+ST',
         ];
+        const syncHourlyOptionCandles: Record<string, Candle[]> = {};
+        for (const [sym, rows] of Object.entries(mergedOptionCandles)) {
+          if (Array.isArray(rows) && rows.length > 0) {
+            syncHourlyOptionCandles[sym] = aggregateCandlesTo1h(rows);
+          }
+        }
         const autoSynced = scanners.flatMap((targetScanner) =>
           buildTodayTradesForScanner({
             scannerName: targetScanner,
@@ -1770,7 +1847,12 @@ export default function App() {
             cfg: config,
             liveChain: nextChains[expIdx],
             liveExpiryIso: nextExpiries[expIdx],
-            realOptionCandlesBySymbol: mergedOptionCandles,
+            realOptionCandlesBySymbol:
+              targetScanner === 'RSI(4)/WMA(21)'
+                ? syncHourlyOptionCandles
+                : mergedOptionCandles,
+            regimeGateEnabled,
+            spotRegimeBars: liveComputed,
           })
             .slice()
             .reverse()
@@ -4719,7 +4801,12 @@ export default function App() {
                         cfg: config,
                         liveChain: liveChainByWeek[config.expiryWeekOffset],
                         liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
-                        realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
+                        realOptionCandlesBySymbol:
+                          journalTab === 'RSI(4)/WMA(21)'
+                            ? hourlyOptionCandlesBySymbol
+                            : liveOptionCandlesBySymbol,
+                        regimeGateEnabled,
+                        spotRegimeBars: computedBars,
                       });
                       handleSyncScannerTradesToJournal(journalTab, todayEntries);
                     }}
@@ -4868,11 +4955,21 @@ export default function App() {
                       onClick={() => {
                         const todayEntries = buildTodayTradesForScanner({
                           scannerName: journalTab,
-                          bars: computedBars,
+                          bars:
+                            journalTab === 'BTST (3:15 PM)'
+                              ? computedBars5m
+                              : journalTab === 'RSI(4)/WMA(21)'
+                                ? computedBars60m
+                                : computedBars,
                           cfg: config,
                           liveChain: liveChainByWeek[config.expiryWeekOffset],
                           liveExpiryIso: liveExpiryByWeek[config.expiryWeekOffset],
-                          realOptionCandlesBySymbol: liveOptionCandlesBySymbol,
+                          realOptionCandlesBySymbol:
+                            journalTab === 'RSI(4)/WMA(21)'
+                              ? hourlyOptionCandlesBySymbol
+                              : liveOptionCandlesBySymbol,
+                          regimeGateEnabled,
+                          spotRegimeBars: computedBars,
                         });
                         handleSyncScannerTradesToJournal(journalTab, todayEntries);
                       }}

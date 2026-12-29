@@ -314,7 +314,7 @@ export const BacktestView: React.FC<BacktestViewProps> = ({
           )}
           {multiSummary.reports['RSI(4)/WMA(21)'].barsTested > 0 && (
             <p className="text-[11px] font-mono text-violet-800">
-              RSI(4)/WMA(21) (1h): {multiSummary.reports['RSI(4)/WMA(21)'].barsTested.toLocaleString('en-IN')} × 1h bars (Yahoo 1Y real hourly) · ATM+1 CE / ATM-1 PE · Option VWAP (±₹2) touch entry · Spot ignored
+              RSI(4)/WMA(21) (1h): {multiSummary.reports['RSI(4)/WMA(21)'].barsTested.toLocaleString('en-IN')} × 1h bars (Yahoo 1Y + live merged) · ATM+1 CE / ATM-1 PE · Option VWAP (±₹2) touch · Live option pricing for today, Tuesday-expiry DTE for history
             </p>
           )}
           {dataMeta.error && (

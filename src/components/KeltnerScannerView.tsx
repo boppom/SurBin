@@ -670,6 +670,10 @@ export const KeltnerScannerView: React.FC<KeltnerScannerViewProps> = ({
           optionSl: kcRisk.optionSlValue,
           optionTarget: kcRisk.optionTargetValue,
           spotSl: scan.spotSl,
+          blockedReason:
+            blockedByTrend && spotRegime
+              ? `${kcTrendCheck.reason} (${spotRegime.regime.replace(/_/g, ' ')})`
+              : undefined,
         }}
         onSyncToJournal={
           onSyncTodayToJournal ? () => onSyncTodayToJournal(todayTrades) : undefined

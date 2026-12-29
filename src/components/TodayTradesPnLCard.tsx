@@ -15,6 +15,11 @@ interface ArmedSetupInfo {
   optionSl: number;
   optionTarget: number;
   spotSl: number;
+  atmTag?: string;
+  optVwap?: number | null;
+  optVwapDiff?: number | null;
+  isOptionLiveNearVwap?: boolean;
+  blockedReason?: string;
 }
 
 interface TodayTradesPnLCardProps {
@@ -98,44 +103,81 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
 
       {/* Live Armed / BTST 3:15 PM Alert Strip */}
       {armedSetup &&
-        ((armedSetup.status === 'ARMED' && armedSetup.triggerLevel !== null) ||
+        ((armedSetup.status === 'ARMED' &&
+          (armedSetup.triggerLevel !== null || scannerName === 'RSI(4)/WMA(21)')) ||
           (scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED')) && (
         <div
           className={`px-3.5 sm:px-4 py-3 border-b flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 ${
-            scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
-              ? armedSetup.direction === 'CE'
-                ? 'bg-emerald-50 border-emerald-300'
-                : 'bg-red-50 border-red-300'
-              : 'bg-blue-50/80 border-blue-200'
+            armedSetup.blockedReason
+              ? 'bg-amber-50 border-amber-300'
+              : scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
+                ? armedSetup.direction === 'CE'
+                  ? 'bg-emerald-50 border-emerald-300'
+                  : 'bg-red-50 border-red-300'
+                : scannerName === 'RSI(4)/WMA(21)' && armedSetup.isOptionLiveNearVwap
+                  ? 'bg-emerald-50 border-emerald-300'
+                  : 'bg-blue-50/80 border-blue-200'
           }`}
         >
           <div className="flex items-start gap-2.5">
             <BellRing
               className={`w-4 h-4 shrink-0 mt-0.5 animate-pulse ${
-                scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
-                  ? armedSetup.direction === 'CE'
-                    ? 'text-emerald-700'
-                    : 'text-red-700'
-                  : 'text-blue-700'
+                armedSetup.blockedReason
+                  ? 'text-amber-700'
+                  : scannerName === 'BTST (3:15 PM)' && armedSetup.status === 'TRIGGERED'
+                    ? armedSetup.direction === 'CE'
+                      ? 'text-emerald-700'
+                      : 'text-red-700'
+                    : scannerName === 'RSI(4)/WMA(21)' && armedSetup.isOptionLiveNearVwap
+                      ? 'text-emerald-700'
+                      : 'text-blue-700'
               }`}
             />
             <div className="text-xs min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-bold text-slate-950">
-                  {scannerName === 'BTST (3:15 PM)'
-                    ? armedSetup.status === 'TRIGGERED'
-                      ? `BTST 3:20 PM (5m) ALERT FORMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
-                      : `BTST 3:20 PM (5m) PRE-ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
-                    : `ARMED CANDLE ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`}
+                  {armedSetup.blockedReason
+                    ? `ENTRY BLOCKED · TREND NOT MATCHING (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                    : scannerName === 'BTST (3:15 PM)'
+                      ? armedSetup.status === 'TRIGGERED'
+                        ? `BTST 3:20 PM (5m) ALERT FORMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                        : `BTST 3:20 PM (5m) PRE-ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                      : scannerName === 'RSI(4)/WMA(21)'
+                        ? armedSetup.isOptionLiveNearVwap
+                          ? `ENTRY READY · OPTION VWAP TOUCH (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                          : `RSI/WMA ARMED (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`
+                        : `ARMED CANDLE ALERT (${armedSetup.signalTime}) · ${armedSetup.strikeLabel}`}
                 </p>
                 <CopyStrikeButton copyText={armedSetup.strikeLabel} />
               </div>
               <p className="text-slate-800 mt-0.5">
-                {scannerName === 'BTST (3:15 PM)' ? (
+                {armedSetup.blockedReason ? (
+                  <>
+                    {armedSetup.blockedReason} · No trade allowed on{' '}
+                    <strong>{armedSetup.strikeLabel}</strong> while trend is sideways or mismatched.
+                  </>
+                ) : scannerName === 'BTST (3:15 PM)' ? (
                   <>
                     RSI(4) {armedSetup.direction === 'CE' ? '> 70 (ATM CE)' : '< 30 (ATM PE)'} condition formed ·{' '}
                     {armedSetup.status === 'TRIGGERED' ? 'Triggers BUY' : 'Ready for BUY'}{' '}
                     <strong>{armedSetup.strikeLabel}</strong> after 3:20 PM (5m) without waiting for H/L break · Spot SL {armedSetup.spotSl.toFixed(1)}
+                  </>
+                ) : scannerName === 'RSI(4)/WMA(21)' ? (
+                  <>
+                    Wait for BUY <strong>{armedSetup.strikeLabel}</strong>
+                    {armedSetup.atmTag ? ` (${armedSetup.atmTag})` : ''} to touch Option VWAP{' '}
+                    <span className="font-mono font-bold">
+                      {armedSetup.optVwap != null ? `₹${armedSetup.optVwap.toFixed(2)}` : '—'}
+                    </span>{' '}
+                    (±₹2.00) [spot breakout ignored] · Option LTP{' '}
+                    <span className="font-mono font-bold">₹{armedSetup.optionLtp.toFixed(2)}</span>
+                    {armedSetup.optVwapDiff != null && (
+                      <span className="font-mono">
+                        {' '}
+                        ({armedSetup.optVwapDiff >= 0 ? '+' : ''}₹{armedSetup.optVwapDiff.toFixed(2)} vs VWAP)
+                      </span>
+                    )}{' '}
+                    · Spot SL {armedSetup.spotSl.toFixed(1)}
                   </>
                 ) : (
                   <>
@@ -244,7 +286,9 @@ export const TodayTradesPnLCard: React.FC<TodayTradesPnLCardProps> = ({
       {/* Detailed Entries: Mobile Cards + Desktop Table */}
       {trades.length === 0 ? (
         <div className="p-6 text-center text-xs text-slate-500">
-          No armed-candle breakout entries triggered yet today for {scannerName}. Entries will appear automatically as soon as an armed candle&apos;s High/Low breaks.
+          {scannerName === 'RSI(4)/WMA(21)'
+            ? 'No Option VWAP (±₹2) touch entries triggered yet today for RSI(4)/WMA(21). Entries trigger on locked ATM+1 CE / ATM-1 PE once option price touches Option VWAP (spot breakout ignored).'
+            : `No armed-candle breakout entries triggered yet today for ${scannerName}. Entries will appear automatically as soon as an armed candle's High/Low breaks.`}
         </div>
       ) : (
         <>

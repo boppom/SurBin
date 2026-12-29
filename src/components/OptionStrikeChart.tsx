@@ -69,7 +69,7 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
   const width = 920;
   const height = rsiVisible ? 520 : 430;
   const padLeft = 16;
-  const padRight = 88;
+  const padRight = 98;
   const padTop = 28;
   const priceBot = rsiVisible ? 305 : height - 38;
   const rsiTop = 334;
@@ -106,11 +106,11 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
       max = Math.max(max, trailingSlPremium);
     }
     for (const b of visibleBars) {
-      min = Math.min(min, b.low, b.ema9);
-      max = Math.max(max, b.high, b.ema9);
+      min = Math.min(min, b.low);
+      max = Math.max(max, b.high);
       if (showVwap && typeof b.vwap === 'number' && Number.isFinite(b.vwap)) {
-        min = Math.min(min, b.vwap);
-        max = Math.max(max, b.vwap);
+        min = Math.min(min, b.vwap - 2);
+        max = Math.max(max, b.vwap + 2);
       }
     }
     const span = Math.max(20, max - min);
@@ -147,30 +147,54 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
     showVwap,
   ]);
 
-  const emaPath = useMemo(
-    () =>
-      visibleBars
-        .map(
-          (b, i) =>
-            `${i === 0 ? 'M' : 'L'} ${xScale(i).toFixed(1)} ${yScale(b.ema9).toFixed(1)}`
-        )
-        .join(' '),
-    [visibleBars, xScale, yScale]
-  );
+  const { vwapSegments, vwapBandPaths } = useMemo(() => {
+    const segs: string[] = [];
+    const bands: string[] = [];
+    let currentPts: Array<{ x: number; v: number }> = [];
 
-  const vwapPath = useMemo(
-    () =>
-      visibleBars
-        .map((b, i) => {
-          const val = b.vwap;
-          if (typeof val !== 'number' || !Number.isFinite(val)) return '';
-          const cmd = i === 0 || b.isDayFirstCandle ? 'M' : 'L';
-          return `${cmd} ${xScale(i).toFixed(1)} ${yScale(val).toFixed(1)}`;
-        })
-        .filter(Boolean)
-        .join(' '),
-    [visibleBars, xScale, yScale]
-  );
+    const flush = () => {
+      if (currentPts.length === 0) return;
+      segs.push(
+        currentPts
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${yScale(p.v).toFixed(1)}`)
+          .join(' ')
+      );
+      if (currentPts.length >= 2) {
+        const upper = currentPts
+          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${yScale(p.v + 2).toFixed(1)}`)
+          .join(' ');
+        const lower = [...currentPts]
+          .reverse()
+          .map((p) => `L ${p.x.toFixed(1)} ${yScale(Math.max(0.5, p.v - 2)).toFixed(1)}`)
+          .join(' ');
+        bands.push(`${upper} ${lower} Z`);
+      } else {
+        const p = currentPts[0];
+        const halfW = Math.max(4, candleWidth * 0.6);
+        const yTop = yScale(p.v + 2).toFixed(1);
+        const yBot = yScale(Math.max(0.5, p.v - 2)).toFixed(1);
+        bands.push(
+          `M ${(p.x - halfW).toFixed(1)} ${yTop} L ${(p.x + halfW).toFixed(1)} ${yTop} L ${(p.x + halfW).toFixed(1)} ${yBot} L ${(p.x - halfW).toFixed(1)} ${yBot} Z`
+        );
+      }
+      currentPts = [];
+    };
+
+    visibleBars.forEach((b, i) => {
+      const val = b.vwap;
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        flush();
+        return;
+      }
+      if (i > 0 && b.isDayFirstCandle) {
+        flush();
+      }
+      currentPts.push({ x: xScale(i), v: val });
+    });
+    flush();
+
+    return { vwapSegments: segs, vwapBandPaths: bands };
+  }, [visibleBars, xScale, yScale, candleWidth]);
 
   const makeRsiPath = (getter: (b: OptionBar) => number) =>
     visibleBars
@@ -238,10 +262,10 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
               <span>H ₹{activeBar?.high.toFixed(1)}</span>
               <span>L ₹{activeBar?.low.toFixed(1)}</span>
               <span className="font-semibold text-slate-900">C ₹{activeBar?.close.toFixed(1)}</span>
-              <span className="text-slate-700">EMA9 ₹{activeBar?.ema9.toFixed(1)}</span>
               {showVwap && typeof activeBar?.vwap === 'number' && Number.isFinite(activeBar.vwap) && (
-                <span className="text-fuchsia-700 font-bold">
-                  VWAP ₹{activeBar.vwap.toFixed(1)}
+                <span className="inline-flex items-center gap-1.5 text-fuchsia-700 font-bold">
+                  <span className="inline-block w-3.5 h-0.5 bg-fuchsia-600 rounded-full" />
+                  VWAP ₹{activeBar.vwap.toFixed(1)} (±₹2 zone)
                 </span>
               )}
               {rsiVisible && activeBar && (
@@ -582,19 +606,20 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
               </g>
             )}
 
-          {/* Option EMA 9 */}
-          <path d={emaPath} fill="none" stroke="#0F172A" strokeWidth={1.6} />
-
-          {/* Option Session VWAP (RSI/WMA only) */}
-          {showVwap && vwapPath && (
-            <path
-              d={vwapPath}
-              fill="none"
-              stroke="#C026D3"
-              strokeWidth={1.9}
-              strokeDasharray="5 2"
-            />
-          )}
+          {/* Option Session VWAP ±₹2 Entry Zone Band (RSI/WMA only, drawn behind candles) */}
+          {showVwap &&
+            vwapBandPaths.map((bandD, idx) => (
+              <path
+                key={`vwap-band-${idx}`}
+                d={bandD}
+                fill="#C026D3"
+                fillOpacity={0.12}
+                stroke="#C026D3"
+                strokeOpacity={0.28}
+                strokeWidth={0.75}
+                strokeDasharray="3 3"
+              />
+            ))}
 
           {/* RSI(4) / WMA(21) Oscillator Sub-Pane */}
           {rsiVisible && (
@@ -782,6 +807,30 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
             );
           })}
 
+          {/* Crisp Option Session VWAP Curve drawn ABOVE candles (RSI/WMA only) */}
+          {showVwap &&
+            vwapSegments.map((segD, idx) => (
+              <g key={`vwap-line-${idx}`}>
+                <path
+                  d={segD}
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeOpacity={0.92}
+                  strokeWidth={5.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={segD}
+                  fill="none"
+                  stroke="#C026D3"
+                  strokeWidth={2.6}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            ))}
+
           {/* Option RSI(4) Purple & WMA(21) Green Curves */}
           {rsiVisible && (
             <g>
@@ -843,35 +892,35 @@ export const OptionStrikeChart: React.FC<OptionStrikeChartProps> = ({
                   <>
                     <rect
                       x={width - padRight + 4}
-                      y={vwapY - 9.5}
-                      width={78}
-                      height={19}
+                      y={vwapY - 10}
+                      width={88}
+                      height={20}
                       rx={4}
                       fill="#C026D3"
                     />
                     <text
-                      x={width - padRight + 43}
+                      x={width - padRight + 48}
                       y={vwapY + 3.5}
                       textAnchor="middle"
                       fill="#FFFFFF"
-                      fontSize="10"
+                      fontSize="9.5"
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      V ₹{latestBar.vwap!.toFixed(1)}
+                      VWAP ₹{latestBar.vwap!.toFixed(1)}
                     </text>
                   </>
                 )}
                 <rect
                   x={width - padRight + 4}
                   y={closeY - 11}
-                  width={78}
+                  width={88}
                   height={22}
                   rx={4}
                   fill="#1D4ED8"
                 />
                 <text
-                  x={width - padRight + 43}
+                  x={width - padRight + 48}
                   y={closeY + 4}
                   textAnchor="middle"
                   fill="#FFFFFF"
